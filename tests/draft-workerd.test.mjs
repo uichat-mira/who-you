@@ -34,12 +34,13 @@ test("draft lifecycle is scoped, version-guarded and write-scope gated", async (
 
 		const readOnly = await connect(mf, "fixture-consumer-1");
 		try {
-			const denied = await readOnly.callTool({
-				name: "whoyou_mail_draft_create",
-				arguments: draftArgs(),
-			});
-			assert.equal(denied.isError, true);
-			assert.equal(denied.structuredContent.error, "insufficient_scope");
+			await assert.rejects(
+				readOnly.callTool({
+					name: "whoyou_mail_draft_create",
+					arguments: draftArgs(),
+				}),
+				/disabled/,
+			);
 		} finally {
 			await readOnly.close();
 		}
@@ -214,7 +215,7 @@ test("send requires a credential bound to the current revision and sends at most
 			assert.equal(wrongHash.structuredContent.error, "draft_content_changed");
 			assert.deepEqual(await sentMessages(mf), []);
 
-			const sent = await client.callTool({
+			const sendRequest = {
 				name: "whoyou_mail_send",
 				arguments: {
 					draftId: draft.draftId,
@@ -226,7 +227,16 @@ test("send requires a credential bound to the current revision and sends at most
 					}),
 					idempotencyKey: "key-send-1",
 				},
-			});
+			};
+			const reader = await connect(mf, "fixture-consumer-1");
+			try {
+				await assert.rejects(reader.callTool(sendRequest), /disabled/);
+				assert.deepEqual(await sentMessages(mf), []);
+			} finally {
+				await reader.close();
+			}
+			// The same confirmation still works with an authorized writer: the denied call did not consume it.
+			const sent = await client.callTool(sendRequest);
 			assert.equal(sent.isError, undefined);
 			assert.equal(sent.structuredContent.alreadySent, false);
 			assert.equal(sent.structuredContent.receipt.status, "sent");

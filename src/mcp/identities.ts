@@ -1,5 +1,5 @@
 import { z } from "zod";
-import type { McpServer } from "@modelcontextprotocol/server";
+import type { ToolRegistrar } from "./tool-registrar";
 import type { MailServices } from "../mail/config";
 import { startGmailLink } from "../mail/gmail-link";
 import { syncGmailMailbox, GMAIL_SYNC_MAX_MESSAGES_PER_RUN, type GmailSyncFailureCode } from "../mail/gmail-sync";
@@ -142,7 +142,7 @@ const verifyIdentityConfirmation = async (
  * link tool returns only the provider authorization URL the user must open.
  */
 export function registerIdentityTools(
-	server: McpServer,
+	server: ToolRegistrar,
 	principal: WhoYouPrincipal,
 	services: MailServices,
 	deps: IdentityToolDependencies,

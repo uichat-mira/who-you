@@ -32,6 +32,33 @@ test("real Worker publishes the instance declaration and verifies only the confi
     assert.equal(manifest.services[0].protocol.version, "2026-07-28");
     assert.deepEqual(manifest.services[0].scopes, ["whoyou.read"]);
     assert.ok(manifest.services[0].capabilities.flatMap(cap => cap.toolRefs).includes("whoyou_mail_search"));
+    const declaredTools = new Set(
+      manifest.services[0].capabilities.flatMap(cap => cap.toolRefs),
+    );
+    const governance = manifest.services[0].toolGovernance;
+    assert.ok(Array.isArray(governance) && governance.length > 0);
+    for (const entry of governance) {
+      assert.deepEqual(Object.keys(entry).sort(), ["riskHints", "toolRef"]);
+      assert.deepEqual(entry.riskHints, ["sensitive-data-read"]);
+      assert.ok(declaredTools.has(entry.toolRef), `${entry.toolRef} must be declared`);
+      assert.equal("scopes" in entry, false);
+      assert.equal("confirmation" in entry, false);
+    }
+    assert.equal(
+      governance.some(entry => entry.toolRef === "whoyou_mail_send"),
+      false,
+      "send is not a read capability and cannot inherit a read-risk hint",
+    );
+    assert.equal(
+      governance.some(entry => entry.toolRef === "whoyou_mail_export"),
+      false,
+      "export creates an archive and is not declared as a read-only capability",
+    );
+    assert.deepEqual(
+      [...declaredTools].sort(),
+      governance.map(entry => entry.toolRef).sort(),
+      "every declared read tool must have exactly one governance entry",
+    );
     const verify = (data, headers = {}) => mf.dispatchFetch(manifest.registrationVerification.endpoint, {
       method: "POST", headers: { "content-type": "application/json", ...headers }, body: JSON.stringify(data),
     });

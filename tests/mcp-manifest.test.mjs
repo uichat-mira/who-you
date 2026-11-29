@@ -8,7 +8,10 @@ import {
 	SERVICE_CAPABILITIES_RESOURCE_URI,
 	SERVICE_CAPABILITIES_SCHEMA,
 	SERVICE_CAPABILITIES_SCHEMA_VERSION,
+	serializeServiceCapabilitiesForScopes,
 	serializeServiceCapabilitiesManifest,
+	serviceCapabilitiesForScopes,
+	visibleToolNames,
 } from "../dist/unit.mjs";
 
 const READ_ONLY_TOOL_NAMES = new Set([
@@ -146,6 +149,95 @@ test("every registered tool is classified exactly once and read/write/send/destr
 		capabilities
 			.find((capability) => capability.id === "who-you.mail.send")
 			.requiredScopes.includes("whoyou.read"),
+	);
+});
+
+test("the capability resource and tools/list share one credential-scoped view", () => {
+	const readOnly = [
+		"whoyou_whoami",
+		"whoyou_mailbox_get",
+		"whoyou_mailbox_list",
+		"whoyou_mail_search",
+		"whoyou_mail_thread_get",
+		"whoyou_mail_message_get",
+		"whoyou_mail_attachment_get",
+		"whoyou_mail_draft_get",
+		"whoyou_mail_draft_list",
+		"whoyou_job_list",
+		"whoyou_job_get",
+	];
+	const writeOnly = [
+		"whoyou_mail_send",
+		"whoyou_mail_export",
+		"whoyou_mailbox_provision",
+		"whoyou_mailbox_link",
+		"whoyou_mailbox_unlink",
+		"whoyou_mailbox_sync",
+		"whoyou_mail_flag_set",
+		"whoyou_mail_draft_create",
+		"whoyou_mail_draft_update",
+		"whoyou_mail_draft_discard",
+		"whoyou_job_create",
+		"whoyou_job_stage_update",
+		"whoyou_job_annotate",
+		"whoyou_job_annotation_resolve",
+		"whoyou_job_stage_accept",
+		"whoyou_job_pause",
+		"whoyou_job_resume",
+		"whoyou_mail_message_delete",
+		"whoyou_mail_mailbox_delete",
+	];
+
+	const readView = serviceCapabilitiesForScopes(["whoyou.read"]);
+	const readTools = [...visibleToolNames(["whoyou.read"])];
+	assert.deepEqual(readTools.sort(), [...readOnly].sort());
+	assert.deepEqual(
+		readView.capabilities.flatMap((capability) => capability.tools).sort(),
+		[...readOnly].sort(),
+		"the resource may reference exactly the tools tools/list exposes",
+	);
+	for (const capability of readView.capabilities) {
+		assert.equal(
+			capability.requiredScopes.every((scope) => scope === "whoyou.read"),
+			true,
+			`${capability.id} must not require an ungranted scope`,
+		);
+	}
+	assert.equal(
+		readView.capabilities.some((capability) => capability.access === "destructive"),
+		false,
+	);
+	const readCapabilityIds = readView.capabilities.map((capability) => capability.id);
+	assert.equal(readCapabilityIds.includes("who-you.mail.send"), false);
+	assert.equal(readCapabilityIds.includes("who-you.mail.export"), false);
+	assert.ok(readView.capabilities.every(capability => capability.access === "read"));
+	for (const capability of SERVICE_CAPABILITIES_MANIFEST.capabilities) {
+		if (capability.access !== "read") assert.ok(capability.requiredScopes.includes("whoyou.mail.write"), capability.id);
+	}
+	assert.equal(readCapabilityIds.includes("who-you.mail.flags"), false);
+	assert.equal(readCapabilityIds.includes("who-you.mailbox.provision"), false);
+
+	const full = serviceCapabilitiesForScopes(["whoyou.read", "whoyou.mail.write"]);
+	assert.deepEqual(
+		[...visibleToolNames(["whoyou.read", "whoyou.mail.write"])].sort(),
+		[...readOnly, ...writeOnly].sort(),
+	);
+	assert.deepEqual(
+		full.capabilities.flatMap((capability) => capability.tools).sort(),
+		[...readOnly, ...writeOnly].sort(),
+	);
+	assert.notDeepEqual(readView, full);
+	assert.deepEqual(
+		SERVICE_CAPABILITIES_SCHEMA.parse(readView),
+		readView,
+		"a filtered view must stay a valid v1 document",
+	);
+
+	// No scope means no advertised tool; this is a defect state, not a view.
+	assert.throws(() => serviceCapabilitiesForScopes([]));
+	assert.equal(
+		serializeServiceCapabilitiesForScopes(["whoyou.read"]),
+		JSON.stringify(readView),
 	);
 });
 

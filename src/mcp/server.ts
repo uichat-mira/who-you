@@ -36,8 +36,10 @@ import {
 	SERVICE_CAPABILITIES_RESOURCE_MIME_TYPE,
 	SERVICE_CAPABILITIES_RESOURCE_NAME,
 	SERVICE_CAPABILITIES_RESOURCE_URI,
-	serializeServiceCapabilitiesManifest,
+	serializeServiceCapabilitiesForScopes,
+	visibleToolNames,
 } from "./service-capabilities";
+import { createVisibleToolRegistrar } from "./tool-registrar";
 import type { MailServices } from "../mail/config";
 
 const MAX_REQUEST_BODY_BYTES = 256 * 1024;
@@ -45,15 +47,20 @@ const MAX_REQUEST_BODY_BYTES = 256 * 1024;
 function buildMcpServer(
 	authInfo: AuthInfo | undefined,
 	services: MailServices,
-	tools: DraftToolDependencies & IdentityToolDependencies,
+	dependencies: DraftToolDependencies & IdentityToolDependencies,
 ): McpServer {
 	const principal = principalFromAuthInfo(authInfo);
 	const server = new McpServer(
 		{ name: WHOYOU_MCP_SERVER_NAME, version: WHOYOU_MCP_SERVER_VERSION },
 		{ capabilities: { tools: {} }, maxToolInputElements: 100 },
 	);
+	// Discovery and execution share the verified bearer scopes: a tool the
+	// credential cannot invoke is not advertised, and a direct call to it is
+	// rejected before the handler runs. Handler guards stay authoritative.
+	const visible = visibleToolNames(principal.scopes);
+	const registrar = createVisibleToolRegistrar(server, visible);
 
-	server.registerTool(
+	registrar.registerTool(
 		WHOAMI_TOOL_NAME,
 		{
 			title: "Who You caller identity",
@@ -74,22 +81,23 @@ function buildMcpServer(
 		},
 	);
 
-	registerMailTools(server, principal, services);
-	registerJobTools(server, principal, services);
-	registerDraftTools(server, principal, services, tools);
-	registerIdentityTools(server, principal, services, tools);
-	registerLifecycleTools(server, principal, services);
+	registerMailTools(registrar, principal, services);
+	registerJobTools(registrar, principal, services);
+	registerDraftTools(registrar, principal, services, dependencies);
+	registerIdentityTools(registrar, principal, services, dependencies);
+	registerLifecycleTools(registrar, principal, services);
 
-	// Optional semantic discovery: a static, versioned manifest that names real
-	// tools but never carries account, mailbox or credential state. Older MCP
-	// clients can ignore this resource and keep using tools/list unchanged.
+	// Optional semantic discovery: a versioned view over the tools that this
+	// credential may invoke. It never carries account, mailbox or credential
+	// state. Older MCP clients can ignore this resource and keep using
+	// tools/list unchanged.
 	server.registerResource(
 		SERVICE_CAPABILITIES_RESOURCE_NAME,
 		SERVICE_CAPABILITIES_RESOURCE_URI,
 		{
 			title: "Who You service capabilities",
 			description:
-				"Versioned, read-only declaration of Who You service capabilities and the registered MCP tools that implement them. Tool schemas, scopes and execution remain authoritative.",
+				"Versioned, read-only declaration of Who You service capabilities and the registered MCP tools that implement them for this credential. Tool schemas, scopes and execution remain authoritative.",
 			mimeType: SERVICE_CAPABILITIES_RESOURCE_MIME_TYPE,
 		},
 		async (uri) => ({
@@ -97,7 +105,7 @@ function buildMcpServer(
 				{
 					uri: uri.href,
 					mimeType: SERVICE_CAPABILITIES_RESOURCE_MIME_TYPE,
-					text: serializeServiceCapabilitiesManifest(),
+					text: serializeServiceCapabilitiesForScopes(principal.scopes),
 				},
 			],
 		}),
