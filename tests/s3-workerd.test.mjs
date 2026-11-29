@@ -91,12 +91,13 @@ test("flag writes are idempotent, versioned and conflict-safe", async () => {
 
 		const reader = await connect(mf, "fixture-consumer-1");
 		try {
-			const denied = await reader.callTool({
-				name: "whoyou_mail_flag_set",
-				arguments: { messageId: "msg_1", read: true },
-			});
-			assert.equal(denied.isError, true);
-			assert.equal(denied.structuredContent.error, "insufficient_scope");
+			await assert.rejects(
+				reader.callTool({
+					name: "whoyou_mail_flag_set",
+					arguments: { messageId: "msg_1", read: true },
+				}),
+				/disabled/,
+			);
 		} finally {
 			await reader.close();
 		}

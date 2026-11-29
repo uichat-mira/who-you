@@ -1,5 +1,5 @@
 import { z } from "zod";
-import type { McpServer } from "@modelcontextprotocol/server";
+import type { ToolRegistrar } from "./tool-registrar";
 import type { MailServices } from "../mail/config";
 import {
 	buildDownloadUrl,
@@ -52,7 +52,7 @@ const EXPORT_DETAILS: Record<string, string> = {
  * touches no caller-supplied account id.
  */
 export function registerLifecycleTools(
-	server: McpServer,
+	server: ToolRegistrar,
 	principal: WhoYouPrincipal,
 	services: MailServices,
 ): void {

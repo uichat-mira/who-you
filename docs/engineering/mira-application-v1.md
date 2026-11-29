@@ -31,6 +31,8 @@ Web 邮箱列表、Gmail 连接、解绑及同步复用内部业务服务及真�
 
 MCP 2026-07-28 官方 SDK strict handler，拒绝旧 initialize；JWT 校验 EdDSA/JWKS、issuer、app_id、service_id=mail、resource/aud、sub、device_id、iat/nbf/exp、精确声明 whoyou.read。账号以 sub 隔离。旧 named audience、consumer_id、username claim 不再接受。MCP 与下载路由使用同一 verifier；未授权的写/发送不得运行，已签离线票至 exp 自然失效。
 
+实例声明的 `services[].capabilities` 与 `services[].toolGovernance` 只覆盖只读能力；`riskHints: ["sensitive-data-read"]` 是数据属性，不是 scope、同意或执行授权。消费端必须从 Cloud Auth 已认证目录读取并按 `appId + serviceId + resource + manifestRevision` 绑定，缺失/未知声明不得推断为非私密。精确语义与阻塞见 [工具授权目录与私密结果声明](tool-authorization-and-private-results.md)。
+
 真实 T3/T4 验证须注明使用的 Cloud Auth/狐邮 SHA 和隔离环境。仅 fixture 验证不能证明跨仓部署。生产未获本卡授权。
 
 ## 本地真实纵切（非公网 T4）

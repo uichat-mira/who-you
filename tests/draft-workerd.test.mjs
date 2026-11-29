@@ -34,12 +34,13 @@ test("draft lifecycle is scoped, version-guarded and write-scope gated", async (
 
 		const readOnly = await connect(mf, "fixture-consumer-1");
 		try {
-			const denied = await readOnly.callTool({
-				name: "whoyou_mail_draft_create",
-				arguments: draftArgs(),
-			});
-			assert.equal(denied.isError, true);
-			assert.equal(denied.structuredContent.error, "insufficient_scope");
+			await assert.rejects(
+				readOnly.callTool({
+					name: "whoyou_mail_draft_create",
+					arguments: draftArgs(),
+				}),
+				/disabled/,
+			);
 		} finally {
 			await readOnly.close();
 		}

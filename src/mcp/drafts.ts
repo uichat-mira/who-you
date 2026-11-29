@@ -1,5 +1,5 @@
 import { z } from "zod";
-import type { McpServer } from "@modelcontextprotocol/server";
+import type { ToolRegistrar } from "./tool-registrar";
 import type { MailServices } from "../mail/config";
 import {
 	MAX_BODY_CHARS,
@@ -175,7 +175,7 @@ const decodeCursor = (value: string): DraftCursor | null => {
  * argument fails schema validation instead of being silently ignored.
  */
 export function registerDraftTools(
-	server: McpServer,
+	server: ToolRegistrar,
 	principal: WhoYouPrincipal,
 	services: MailServices,
 	dependencies: DraftToolDependencies,

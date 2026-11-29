@@ -240,11 +240,11 @@ test("S8b: jobs are account-scoped and write tools need the write scope", async 
 		const other = await connect(mf, "fixture-account-b-writer");
 		assert.equal(errorCode(await call(other, "whoyou_job_get", { jobId })), "job_not_found");
 
-		// A read-only token cannot create a job.
+		// A read-only token cannot create a job and the tool is not advertised.
 		const reader = await connect(mf, "fixture-consumer-1");
-		assert.equal(
-			errorCode(await call(reader, "whoyou_job_create", { template: "digest", title: "nope" })),
-			"insufficient_scope",
+		await assert.rejects(
+			call(reader, "whoyou_job_create", { template: "digest", title: "nope" }),
+			/disabled/,
 		);
 
 		// An unknown mailbox id is refused rather than silently defaulted.

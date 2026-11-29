@@ -111,9 +111,10 @@ test("invalid, reserved and taken prefixes are reported without allocating an ad
 test("provisioning needs the write scope", async () => {
 	await withWorker({}, async ({ mf, db }) => {
 		const client = await connect(mf, "fixture-consumer-1");
-		const denied = await client.callTool({ name: TOOL, arguments: { localPart: "reader" } });
-		assert.equal(denied.isError, true);
-		assert.equal(denied.structuredContent.error, "insufficient_scope");
+		await assert.rejects(
+			client.callTool({ name: TOOL, arguments: { localPart: "reader" } }),
+			/disabled/,
+		);
 		assert.equal(await mailboxCount(db, "account-a"), 0);
 	});
 });

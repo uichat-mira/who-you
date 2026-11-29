@@ -17,7 +17,7 @@ const FIXTURE_BINDINGS = {
 	MCP_REQUIRED_SCOPES: MCP_TEST_SCOPE,
 };
 
-const MAIL_TOOL_NAMES = [
+const ALL_TOOL_NAMES = [
 	"whoyou_whoami",
 	"whoyou_mailbox_provision",
 	"whoyou_mailbox_get",
@@ -50,7 +50,7 @@ const MAIL_TOOL_NAMES = [
 	"whoyou_mail_mailbox_delete",
 ];
 
-const READ_ONLY_TOOL_NAMES = new Set([
+const READ_ONLY_ANNOTATION_TOOL_NAMES = new Set([
 	"whoyou_whoami",
 	"whoyou_mailbox_get",
 	"whoyou_mailbox_list",
@@ -63,6 +63,22 @@ const READ_ONLY_TOOL_NAMES = new Set([
 	"whoyou_job_list",
 	"whoyou_job_get",
 ]);
+
+const READ_ONLY_CREDENTIAL_TOOL_NAMES = [
+	"whoyou_whoami",
+	"whoyou_mailbox_get",
+	"whoyou_mail_search",
+	"whoyou_mail_thread_get",
+	"whoyou_mail_message_get",
+	"whoyou_mail_attachment_get",
+	"whoyou_job_list",
+	"whoyou_job_get",
+	"whoyou_mail_draft_get",
+	"whoyou_mail_draft_list",
+	"whoyou_mail_send",
+	"whoyou_mailbox_list",
+	"whoyou_mail_export",
+];
 
 const DESTRUCTIVE_TOOL_NAMES = new Set([
 	"whoyou_mail_draft_discard",
@@ -122,10 +138,10 @@ test("a real workerd modern MCP client lists and calls the read-only whoami tool
 			assert.equal(transport.sessionId, undefined);
 
 			const listed = await client.listTools();
-			assert.deepEqual(listed.tools.map((tool) => tool.name), MAIL_TOOL_NAMES);
+			assert.deepEqual(listed.tools.map((tool) => tool.name), READ_ONLY_CREDENTIAL_TOOL_NAMES);
 			// Read tools stay non-destructive; write/send tools must not claim read-only.
 			for (const tool of listed.tools) {
-				const readOnly = READ_ONLY_TOOL_NAMES.has(tool.name);
+				const readOnly = READ_ONLY_ANNOTATION_TOOL_NAMES.has(tool.name);
 				const destructive = DESTRUCTIVE_TOOL_NAMES.has(tool.name);
 				assert.equal(tool.annotations?.readOnlyHint, readOnly);
 				assert.equal(tool.annotations?.destructiveHint, destructive);
@@ -151,6 +167,48 @@ test("a real workerd modern MCP client lists and calls the read-only whoami tool
 	});
 });
 
+test("a write-scoped credential sees the write surface and a read-only caller cannot invoke it", async () => {
+	await withWorker("dist/test-worker.mjs", FIXTURE_BINDINGS, async ({ mf }) => {
+		const { client } = await connect(mf, "fixture-mail-writer", {
+			versionNegotiation: { mode: { pin: "2026-07-28" } },
+		});
+		try {
+			const listed = await client.listTools();
+			assert.deepEqual(listed.tools.map((tool) => tool.name), ALL_TOOL_NAMES);
+			const read = await client.readResource({
+				uri: "mira://service/who-you/capabilities",
+			});
+			const manifest = JSON.parse(read.contents[0].text);
+			assert.deepEqual(
+				manifest.capabilities.flatMap((capability) => capability.tools).sort(),
+				[...ALL_TOOL_NAMES].sort(),
+			);
+			assert.ok(
+				manifest.capabilities.some((capability) => capability.access === "destructive"),
+			);
+		} finally {
+			await client.close();
+		}
+
+		const reader = await connect(mf, "fixture-consumer-1", {
+			versionNegotiation: { mode: { pin: "2026-07-28" } },
+		});
+		try {
+			// The write tool is absent from tools/list and the call is rejected
+			// before its handler can touch mail state.
+			await assert.rejects(
+				reader.client.callTool({
+					name: "whoyou_mailbox_sync",
+					arguments: { mailboxId: "mbx_not_visible" },
+				}),
+				/disabled/,
+			);
+		} finally {
+			await reader.client.close();
+		}
+	});
+});
+
 test("a real workerd client discovers the versioned capability resource and every named tool resolves", async () => {
 	await withWorker("dist/test-worker.mjs", FIXTURE_BINDINGS, async ({ mf }) => {
 		const { client } = await connect(mf, "fixture-consumer-1", {
@@ -162,7 +220,7 @@ test("a real workerd client discovers the versioned capability resource and ever
 				client.listResources(),
 			]);
 			const toolNames = listed.tools.map((tool) => tool.name);
-			assert.deepEqual(toolNames, MAIL_TOOL_NAMES);
+			assert.deepEqual(toolNames, READ_ONLY_CREDENTIAL_TOOL_NAMES);
 
 			const resource = resourceList.resources.find(
 				(entry) => entry.uri === "mira://service/who-you/capabilities",
@@ -310,7 +368,7 @@ test("modern raw requests carry no session id and reject a missing Mcp-Method he
 		});
 		assert.equal(ok.status, 200);
 		assert.equal(ok.headers.get("mcp-session-id"), null);
-		assert.equal((await ok.json()).result.tools.length, MAIL_TOOL_NAMES.length);
+		assert.equal((await ok.json()).result.tools.length, READ_ONLY_CREDENTIAL_TOOL_NAMES.length);
 
 		const missingHeaders = { ...headers };
 		delete missingHeaders["Mcp-Method"];

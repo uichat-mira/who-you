@@ -15,10 +15,13 @@
 | --- | --- |
 | 工具名称、`inputSchema`、输出、注解 | 当前 `tools/list` 与已注册 MCP Tool |
 | 能否执行、需要哪些 scope、是否需要确认凭据 | 现有 bearer gate、tool handler 与 Cloud Auth 凭据 |
+| 当前凭据可见哪些工具/能力 | 本文 manifest 与 `tools/list` 的同一 scope 视图（见 [工具授权与私密声明](tool-authorization-and-private-results.md)） |
 | 服务/能力分组、稳定能力 ID、读写分类 | 本资源中的 v1 manifest |
 | 账号、邮箱、邮件、同步进度、provider 是否可用 | 真实工具响应；**不在 manifest 中** |
 
 `/mcp` 的 Bearer/OAuth 保护不变。读取本资源仍要求正常的 `whoyou.read` 级访问；manifest 不会授予或扩大任何 scope。没有凭据、伪造凭据、错误 scope 或跨账号身份都不能通过读取资源绕过工具权限。
+
+资源是**当前凭据的视图**：能力与工具只包含该凭据 scope 可执行的项，并与同一请求的 `tools/list` 完全一致。完整注册全集仍是服务端静态 manifest；过滤只影响发现，不改变 handler 的执行授权。
 
 ## 2. JSON 结构
 
@@ -80,7 +83,7 @@
 
 ## 3. 当前能力与工具映射
 
-`who-you` 当前发布 17 个能力，覆盖 30 个已注册工具。工具名来自代码中的既有常量；服务端启动时验证分组中不存在重复工具或重复能力 ID；**真实注册项完整性**由 workerd 契约测试与实际 `tools/list` 双向比较，不靠手抄一份工具全集。
+`who-you` 当前发布 17 个能力，覆盖 30 个已注册工具。工具名来自代码中的既有常量；服务端启动时验证分组中不存在重复工具或重复能力 ID；**真实注册项完整性**由 workerd 契约测试与实际 `tools/list` 双向比较，不靠手抄一份工具全集。对 read-only 凭据只出现 13 个可执行工具；read+write 凭据出现全部 30 个（见下表与第 4 节）。
 
 | 能力 ID | access | confirmation | 工具 |
 | --- | --- | --- | --- |
@@ -161,8 +164,8 @@ for (const capability of manifest.capabilities) {
 - `version` 是内容版本：
   - 在相同结构内新增能力或工具、补充描述：提升 minor；
   - 删除/重命名能力或工具、改变 `access`/`confirmation` 语义：提升 major；
-  - 服务端保持旧客户端可用的 `tools/list` / `tools/call` 不变。
-- 资源是**静态服务描述**，对所有账号返回同一份 JSON，不包含账号、邮箱、邮件或凭据，因此不存在跨账号缓存泄露面。客户端可自行缓存；读取时仍必须先通过 `/mcp` 认证。
+  - 服务端不删除已注册工具，也不改变其 Schema、参数或 handler；`tools/list` 按凭据 scope 返回可见子集。旧客户端若假定全量目录，会看到更少的可执行工具；这是授权事实，不是工具被移除。
+- 资源是**按凭据 scope 过滤的服务视图**，不包含账号、邮箱、邮件或凭据。相同 scope 的不同账号得到同一份 JSON；不同 scope 的凭据得到不同工具集合，因此**不得跨凭据缓存**。读取时仍必须先通过 `/mcp` 认证。缓存键至少包含服务端 `serverVersion`、manifest `version` 与已验证 scope 集合。
 - 若声明与实际注册项不一致，服务端启动会拒绝分组内部重复映射；真实注册项缺失/新增通过 workerd `tools/list` 对照测试失败，消费端运行时也必须验证映射并在不一致时降级；不能凭过期清单调用工具。
 - 本卡不使用实验性 MCP Groups，也不要求消费端或上游实现它。
 
@@ -181,11 +184,12 @@ for (const capability of manifest.capabilities) {
 - 全部注册工具恰好分类一次，清单与真实 `tools/list` 双向一致；
 - 只读与写入/发信/清理分类隔离，确认方式与 scope 提示准确；
 - 真实 `@modelcontextprotocol/client` + Miniflare/workerd：`resources/list` → `resources/read` → 选择 Tool → `tools/list` / `tools/call`；
-- 匿名、伪造 JWT、错误 issuer、错误 scope 的负例，以及第二个账号读取同一静态文档；
+- 匿名、伪造 JWT、错误 issuer、错误 scope 的负例，以及同一 scope 的第二个账号读取同一视图；
 - 旧 legacy 客户端不读 manifest 时 `tools/list` / `tools/call` 行为不变。
+- read-only / read+write 两种凭据的 `tools/list` 与 capability Resource 一致；不可见工具的直接调用在 handler 前拒绝且无副作用。
 
 未覆盖、也不在本卡宣称：
 
 - 真实 Gmail/Microsoft/IMAP 账号、真实邮件内容或 provider 可用性；
 - 真实生产 Cloudflare 部署、Cron、环境晋级；
-- Mobile/Desktop 的 manifest 消费、Pi Core 注入或跨服务验证（由 MOB-091 B2/B3 与 Desktop B1 后续承担）。
+- Mobile/Desktop 的 manifest 消费、Pi Core 注入或跨服务验证（由 MOB-091 B2/B3 与 Desktop B1 后续承担）；Mobile 两项只读范围的签发方前置见 [工具授权与私密声明](tool-authorization-and-private-results.md) §4。
