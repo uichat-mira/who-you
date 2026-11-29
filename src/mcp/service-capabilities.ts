@@ -225,7 +225,7 @@ const capabilities: ServiceCapability[] = [
 		description:
 			"Sends one stored draft revision through its owning provider. It requires a single-use, draft-bound Cloud Auth confirmation credential; the manifest itself grants no send authority.",
 		access: "send",
-		requiredScopes: READ_SCOPE,
+		requiredScopes: WRITE_SCOPES,
 		confirmation: "draft-credential",
 		tools: [DRAFT_SEND_TOOL],
 	},
@@ -263,7 +263,7 @@ const capabilities: ServiceCapability[] = [
 		description:
 			"Creates one rate-limited mailbox export and returns a short-lived signed link bound to the same bearer. It does not read another account or publish a public link.",
 		access: "write",
-		requiredScopes: READ_SCOPE,
+		requiredScopes: WRITE_SCOPES,
 		confirmation: "none",
 		tools: [MAIL_EXPORT_TOOL],
 	},
@@ -344,6 +344,58 @@ const assertUniqueMappings = (): void => {
 
 assertUniqueMappings();
 
+/**
+ * Per-tool authorization as declared by the capability manifest. Handlers keep
+ * enforcing execution; this table decides what `tools/list` may advertise to
+ * the same verified principal so the catalog never names a tool the credential
+ * is not allowed to invoke.
+ */
+const TOOL_REQUIRED_SCOPES: ReadonlyMap<string, readonly string[]> = new Map(
+	SERVICE_CAPABILITIES_MANIFEST.capabilities.flatMap((capability) =>
+		capability.tools.map((tool) => [tool, capability.requiredScopes] as const),
+	),
+);
+
+export function visibleToolNames(scopes: readonly string[]): ReadonlySet<string> {
+	const granted = new Set(scopes);
+	const visible = new Set<string>();
+	for (const [tool, requiredScopes] of TOOL_REQUIRED_SCOPES) {
+		if (requiredScopes.every((scope) => granted.has(scope))) visible.add(tool);
+	}
+	return visible;
+}
+
+/**
+ * The capability resource is a view over the same principal-scoped tools as
+ * `tools/list`. Capabilities whose tools are not executable by this credential
+ * are omitted, and no capability may reference a hidden tool.
+ */
+export function serviceCapabilitiesForScopes(
+	scopes: readonly string[],
+): ServiceCapabilitiesManifest {
+	const visible = visibleToolNames(scopes);
+	const capabilities = SERVICE_CAPABILITIES_MANIFEST.capabilities
+		.map((capability) => ({
+			...capability,
+			tools: capability.tools.filter((tool) => visible.has(tool)),
+		}))
+		.filter((capability) => capability.tools.length > 0);
+	if (capabilities.length === 0) {
+		// The `/mcp` gate always requires `whoyou.read`, which maps to at least
+		// the identity capability. An empty view would be a defect, not a state
+		// to serve to clients.
+		throw new Error("service capability view is empty for an authenticated principal");
+	}
+	return SERVICE_CAPABILITIES_SCHEMA.parse({
+		...SERVICE_CAPABILITIES_MANIFEST,
+		capabilities,
+	});
+}
+
 export function serializeServiceCapabilitiesManifest(): string {
 	return JSON.stringify(SERVICE_CAPABILITIES_MANIFEST);
+}
+
+export function serializeServiceCapabilitiesForScopes(scopes: readonly string[]): string {
+	return JSON.stringify(serviceCapabilitiesForScopes(scopes));
 }
