@@ -83,7 +83,7 @@
 
 ## 3. 当前能力与工具映射
 
-`who-you` 当前发布 17 个能力，覆盖 30 个已注册工具。工具名来自代码中的既有常量；服务端启动时验证分组中不存在重复工具或重复能力 ID；**真实注册项完整性**由 workerd 契约测试与实际 `tools/list` 双向比较，不靠手抄一份工具全集。对 read-only 凭据只出现 13 个可执行工具；read+write 凭据出现全部 30 个（见下表与第 4 节）。
+`who-you` 当前发布 17 个能力，覆盖 30 个已注册工具。工具名来自代码中的既有常量；服务端启动时验证分组中不存在重复工具或重复能力 ID；**真实注册项完整性**由 workerd 契约测试与实际 `tools/list` 双向比较，不靠手抄一份工具全集。对 read-only 凭据只出现 11 个真实只读工具；read+write 凭据出现全部 30 个（见下表与第 4 节）。
 
 | 能力 ID | access | confirmation | 工具 |
 | --- | --- | --- | --- |
@@ -108,8 +108,8 @@
 说明：
 
 - `read` 能力只包含 `readOnlyHint: true` 的工具；查询本身不会因为出现在能力清单中而获得写权限。
-- `write` 仍由原工具 handler 校验 `whoyou.mail.write`；`who-you.mail.export` 只读账号数据但会创建导出记录与签名链接，因此归类为 `write`，其实际 bearer 要求以工具 handler 为准。
-- `send` 必须使用 Cloud Auth 签发的、绑定 draft 版本与 `contentHash` 的一次性确认凭据；manifest 不构成发送授权。
+- `write`、`send`、`destructive` 均要求现有 `whoyou.mail.write`；`who-you.mail.export` 创建导出记录与签名链接，也属于非只读。目录与 handler 同时校验；当前 V1 不签发 write。
+- `send` 还必须使用 Cloud Auth 签发的、绑定 draft 版本与 `contentHash` 的一次性确认凭据；manifest 不构成发送授权。
 - `destructive` 包括清理/删除操作。`who-you.mailbox.delete` 要求传入 `confirm: true` 参数；参数本身不能代替消费端所需的真实用户批准；永久删除单封邮件只接受已进入 trash 的邮件。工具 Schema 仍是权威。
 - manifest 不声明 provider 已连接、数据库已就绪、同步已完成或权限已获批。这些只能从真实工具响应与运行证据得知。
 
@@ -192,4 +192,4 @@ for (const capability of manifest.capabilities) {
 
 - 真实 Gmail/Microsoft/IMAP 账号、真实邮件内容或 provider 可用性；
 - 真实生产 Cloudflare 部署、Cron、环境晋级；
-- Mobile/Desktop 的 manifest 消费、Pi Core 注入或跨服务验证（由 MOB-091 B2/B3 与 Desktop B1 后续承担）；Mobile 两项只读范围的签发方前置见 [工具授权与私密声明](tool-authorization-and-private-results.md) §4。
+- Mobile/Desktop 的 manifest 消费、Pi Core 注入或跨服务验证（由 MOB-091 B2/B3 与 Desktop B1 后续承担）；统一只读权限与客户端迁移见 [工具授权与私密声明](tool-authorization-and-private-results.md) §4。

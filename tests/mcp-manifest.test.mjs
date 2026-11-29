@@ -165,10 +165,10 @@ test("the capability resource and tools/list share one credential-scoped view", 
 		"whoyou_mail_draft_list",
 		"whoyou_job_list",
 		"whoyou_job_get",
-		"whoyou_mail_send",
-		"whoyou_mail_export",
 	];
 	const writeOnly = [
+		"whoyou_mail_send",
+		"whoyou_mail_export",
 		"whoyou_mailbox_provision",
 		"whoyou_mailbox_link",
 		"whoyou_mailbox_unlink",
@@ -208,8 +208,12 @@ test("the capability resource and tools/list share one credential-scoped view", 
 		false,
 	);
 	const readCapabilityIds = readView.capabilities.map((capability) => capability.id);
-	assert.ok(readCapabilityIds.includes("who-you.mail.send"));
-	assert.ok(readCapabilityIds.includes("who-you.mail.export"));
+	assert.equal(readCapabilityIds.includes("who-you.mail.send"), false);
+	assert.equal(readCapabilityIds.includes("who-you.mail.export"), false);
+	assert.ok(readView.capabilities.every(capability => capability.access === "read"));
+	for (const capability of SERVICE_CAPABILITIES_MANIFEST.capabilities) {
+		if (capability.access !== "read") assert.ok(capability.requiredScopes.includes("whoyou.mail.write"), capability.id);
+	}
 	assert.equal(readCapabilityIds.includes("who-you.mail.flags"), false);
 	assert.equal(readCapabilityIds.includes("who-you.mailbox.provision"), false);
 

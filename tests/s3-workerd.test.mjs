@@ -307,6 +307,14 @@ test("export is daily-limited, audited and scoped to the caller's own mail", asy
 		await bucket.put(rawKey("account-a", "mbx_a", "msg_a1"), new TextEncoder().encode("Subject: Own data\r\n\r\nbody"));
 		await bucket.put(rawKey("account-b", "mbx_b", "msg_b1"), new TextEncoder().encode("Subject: Other account\r\n\r\nsecret"));
 
+		const reader = await connect(mf, "fixture-consumer-1");
+		try {
+			await assert.rejects(reader.callTool({ name: "whoyou_mail_export", arguments: {} }), /disabled/);
+			const audit = await db.prepare("SELECT action FROM mail_audit_log WHERE account_id = 'account-a'").all();
+			assert.equal(audit.results.length, 0);
+		} finally {
+			await reader.close();
+		}
 		const client = await connect(mf, "fixture-mail-writer");
 		try {
 			const first = await client.callTool({ name: "whoyou_mail_export", arguments: {} });

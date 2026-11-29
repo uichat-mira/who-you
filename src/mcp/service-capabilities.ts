@@ -225,7 +225,7 @@ const capabilities: ServiceCapability[] = [
 		description:
 			"Sends one stored draft revision through its owning provider. It requires a single-use, draft-bound Cloud Auth confirmation credential; the manifest itself grants no send authority.",
 		access: "send",
-		requiredScopes: READ_SCOPE,
+		requiredScopes: WRITE_SCOPES,
 		confirmation: "draft-credential",
 		tools: [DRAFT_SEND_TOOL],
 	},
@@ -263,7 +263,7 @@ const capabilities: ServiceCapability[] = [
 		description:
 			"Creates one rate-limited mailbox export and returns a short-lived signed link bound to the same bearer. It does not read another account or publish a public link.",
 		access: "write",
-		requiredScopes: READ_SCOPE,
+		requiredScopes: WRITE_SCOPES,
 		confirmation: "none",
 		tools: [MAIL_EXPORT_TOOL],
 	},

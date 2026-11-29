@@ -64,11 +64,13 @@ export function registerLifecycleTools(
 		{
 			title: "Who You mail export",
 			description:
-				"Creates one ZIP for the caller's whole mailbox: every message as raw EML plus a JSON manifest, then returns a 5-minute signed link bound to your bearer token. Limited to one export per account per UTC day and every export is audited. The link is not public and must not be shared.",
+				"Creates one ZIP for the caller's whole mailbox: every message as raw EML plus a JSON manifest, then returns a 5-minute signed link bound to your bearer token. Limited to one export per account per UTC day and every export is audited. Requires the whoyou.mail.write scope. The link is not public and must not be shared.",
 			inputSchema: z.object({}),
 			annotations: EXPORT_ANNOTATIONS,
 		},
 		async () => {
+			const denied = requireWriteScope(principal);
+			if (denied) return denied;
 			const signer = createDownloadSigner(services.signingKey);
 			if (!signer || !services.resourceUrl) {
 				return failure(

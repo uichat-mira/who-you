@@ -75,9 +75,7 @@ const READ_ONLY_CREDENTIAL_TOOL_NAMES = [
 	"whoyou_job_get",
 	"whoyou_mail_draft_get",
 	"whoyou_mail_draft_list",
-	"whoyou_mail_send",
 	"whoyou_mailbox_list",
-	"whoyou_mail_export",
 ];
 
 const DESTRUCTIVE_TOOL_NAMES = new Set([
@@ -221,6 +219,7 @@ test("a real workerd client discovers the versioned capability resource and ever
 			]);
 			const toolNames = listed.tools.map((tool) => tool.name);
 			assert.deepEqual(toolNames, READ_ONLY_CREDENTIAL_TOOL_NAMES);
+			assert.ok(listed.tools.every(tool => tool.annotations?.readOnlyHint === true));
 
 			const resource = resourceList.resources.find(
 				(entry) => entry.uri === "mira://service/who-you/capabilities",

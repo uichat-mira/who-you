@@ -419,7 +419,7 @@ export function registerDraftTools(
 		{
 			title: "Who You draft send",
 			description:
-				"Sends one draft revision through the provider that owns its mailbox: the configured Cloudflare Email Service / Resend path for the service domain, or the linked provider for a third-party identity. It accepts exactly three arguments: the draft id, a Cloud Auth draft-bound confirmation credential, and an idempotency key. Sender, recipients, subject and body come only from the stored draft revision; they cannot be overridden here. The credential is single-use and must bind this draft's current version and contentHash.",
+				"Sends one draft revision through the provider that owns its mailbox: the configured Cloudflare Email Service / Resend path for the service domain, or the linked provider for a third-party identity. It accepts exactly three arguments: the draft id, a Cloud Auth draft-bound confirmation credential, and an idempotency key. Sender, recipients, subject and body come only from the stored draft revision; they cannot be overridden here. Requires the whoyou.mail.write scope in addition to the single-use confirmation credential, which must bind this draft's current version and contentHash.",
 			inputSchema: z.strictObject({
 				draftId: SAFE_ID,
 				confirmationCredential: z.string().trim().min(1).max(4096),
@@ -436,6 +436,8 @@ export function registerDraftTools(
 			annotations: SEND,
 		},
 		async (args): Promise<ToolResult> => {
+			const denied = requireWriteScope(principal);
+			if (denied) return denied;
 			const existing = await drafts.getDraft(accountId, args.draftId);
 			if (!existing) {
 				return failure("draft_not_found", "No such draft exists in your mailbox.");
