@@ -1,0 +1,97 @@
+# 自填 IMAP/SMTP 服务商兼容矩阵（OPS-056）
+
+> 状态：**证据文档**。记录实测结果与由此推出的实现约束；不代表任何 provider 已接入验收。
+> 探测工具：[`scripts/probe-imap-smtp.mjs`](../../scripts/probe-imap-smtp.mjs)（只读，不发信、不改邮箱、不落凭据）。
+
+## 1. 为什么需要这份矩阵
+
+OPS-056 的唯一产出是可复核证据。在改 `src/mail/` 之前必须回答四个问题：
+
+1. IMAP 993 与 SMTP 提交端口在当前出口是否可达；
+2. IMAP 服务端是否广播 RFC 2971 `ID` 扩展（网易系不发 `ID` 会以 `Unsafe Login` 拒绝 `SELECT`）；
+3. 登录标识是完整地址还是仅本地部分（189 官方文档写「仅输入 @ 前面的部分」）；
+4. SMTP 提供哪些 AUTH 机制，`AUTH` 是否真的通过。
+
+## 2. 探测方法
+
+```
+node scripts/probe-imap-smtp.mjs --phase preflight [--provider <name>]... [--out result.json]
+node scripts/probe-imap-smtp.mjs --phase preflight --imap mail.example.com:993 --smtp mail.example.com:465
+PROBE_ADDRESS=... PROBE_SECRET=... node scripts/probe-imap-smtp.mjs --phase auth --provider 189
+```
+
+- `preflight`：TLS 建连、greeting、`CAPABILITY` / `EHLO`，**不含任何凭据**。
+- `auth`：追加 `LOGIN`、`SELECT`（有 `ID` / 无 `ID` 各一次）、SMTP `AUTH`。仍不发信、不 `STORE`/`EXPUNGE`、不取正文。
+- 凭据只从环境变量读，报告里只留 `addressShape`（`full_address` / `local_part`）与长度，不回显地址或密码。
+- TLS 一律 `rejectUnauthorized: true`，与产品侧「绝不降级明文」一致。
+- 预设只是便利，**任意符合标准的服务器**都可用 `--imap` / `--smtp` 直接探测，端口仍受产品白名单约束（IMAP 993/143、SMTP 465/587）。
+
+## 3. 实测结果（2026-11-29，本地 Node v26.13.1）
+
+| 服务商 | IMAP 993 | TLS | `ID` 广播 | IMAP `AUTH=` | SMTP 465 | SMTP 587 | SMTP AUTH 机制 |
+|---|---|---|---|---|---|---|---|
+| 163 | 通 | 1.3 | 是 | `XOAUTH2` | 通 | TCP 可连但**无 greeting** | `LOGIN PLAIN XOAUTH2` |
+| 126 | 通 | 1.3 | 是 | `XOAUTH2` | 通 | TCP 可连但**无 greeting** | `LOGIN PLAIN XOAUTH2` |
+| QQ | 通 | 1.3 | 是 | `PLAIN LOGIN XOAUTH2` | 通 | 通 | `LOGIN PLAIN XOAUTH XOAUTH2` |
+| 139 | 通 | 1.2 | 是 | **未广播** | 通 | 连接超时 | `LOGIN PLAIN` |
+| 189 | 通 | 1.3 | 是 | `KERBEROS_V4` | 通 | 通 | **仅 `LOGIN`** |
+
+原始证据字段：`imap.capabilities`、`imap.greeting`、`smtp.attempts[].capabilities`、`smtp.preferred`。
+
+同一出口下 `smtp.gmail.com` 的 465/587 均连接超时，说明 SMTP 可达性随出口而变，本地结果不能代替 Worker 侧结论（见 4.5）。
+
+## 4. 由证据推出的实现约束
+
+### 4.1 必须发 `ID`，且五家全部广播了它
+
+163/126/QQ/139/189 的 `CAPABILITY` 均含 `ID`。因此 `ID` 不是网易特例，而是一条通用能力：**按 CAPABILITY 决定是否发送，不按域名判断**。这同时避免了 MOB-109/MOB-113 正在清理的「按 serviceId / 前缀写业务特判」模式。
+
+注意：`ID` 广播存在只说明服务器支持；`SELECT` 是否真的因缺少 `ID` 被拒，必须由 `--phase auth` 用真实账号确认（`selectBeforeId.failureClass === "unsafe_login"` 才算实证）。
+
+### 4.2 IMAP 认证不能依赖 `AUTH=` 广播
+
+- 163/126 只广播 `AUTH=XOAUTH2`；
+- 139 完全没有 `AUTH=`，也没有 `SASL-IR`；
+- 189 只广播 `AUTH=KERBEROS_V4`。
+
+前三者都无法用 `AUTHENTICATE PLAIN` 登录，只有 `LOGIN` 命令可用。现有 `openImapSession` 正是走 `LOGIN`，方向正确；**实现上不得改成 `AUTHENTICATE`，也不得因 `AUTH=` 不含 PLAIN 就提前判失败**。
+
+### 4.3 SMTP 提交端口：默认 465，587 不可依赖
+
+- 163/126 的 587 能完成 TCP 握手但**永不发 greeting**（`greeting_timeout`），STARTTLS 走不通；
+- 139 的 587 直接连接超时；
+- 只有 QQ 与 189 的 587 可用。
+
+结论：预设必须把 465 作为首选，587 仅作为用户手动选择的备选。
+
+### 4.4 189 只支持 `AUTH LOGIN`
+
+189 的 `EHLO` 只返回 `AUTH LOGIN`。现有 `sendSmtpMessage` 先试 `AUTH PLAIN`、失败再回退 `LOGIN`：功能上可用（首包会被拒后回退），但会多一次失败往返，且在部分服务端会触发失败计数。**建议按 `EHLO` 广播的机制选择，`LOGIN` 是 189 的唯一有效路径。**（此项归 OPS-058/059 处理，本卡不改代码。）
+
+### 4.5 出口决定可行性，必须在 Worker 侧复测
+
+Gmail 的 465/587 在本次本地出口**全部超时**，而 163/126 的 465 正常。这说明 SMTP 可达性随出口而变，本地结论不能替代 Cloudflare Worker 出口的结论。**`preflight` 必须在真实 Worker 运行环境再跑一次，才能判定生产可行性。** 这是唯一无法靠改代码解决的风险项。
+
+### 4.6 139 的 TLS 版本较低
+
+`imap.139.com` 协商到 TLSv1.2（其余为 1.3）。现有 `socket-transport` 未强制最低版本，无需改动；但记录在案，避免后续误加 `minVersion: TLSv1.3` 把 139 排除。
+
+## 5. 未覆盖项
+
+- **登录标识形态**（完整地址 vs 本地部分）只有在 `--phase auth` 有真实凭据时才能确认。189 的本地部分假设来自官方文档，尚未实证。
+- **`ID` 是否为 `SELECT` 的前置条件**同上，需要真实账号。
+- **中文编码**（`gb2312` / `gbk` / `gb18030`）与附件名不在本卡范围，归 OPS-061。
+- **限流与配额**：国内服务商对高频拉取有阈值，归 OPS-062 真实接入验收。
+- **真实收信/发信**：本卡明确不做，需独立授权。
+
+## 6. 结论
+
+五家国内服务商的 IMAP 993 与 SMTP 465 在本地出口均可用，且全部广播 `ID`。产品侧无需为某一家写业务分支，需要的是三处通用能力：
+
+1. 按 `CAPABILITY` 发送 `ID`（OPS-057）；
+2. 绑定与发信都不假定登录名等于完整地址（OPS-058）；
+3. 按 `EHLO` 选择 SMTP AUTH 机制、默认 465（OPS-058/059）。
+
+预设之外的服务商走同一条通用路径，因此上述三条能力同时决定「任意 IMAP/SMTP 邮箱」能否接入。
+
+生产可行性仍待两件事：Worker 出口复跑 `preflight`，以及真实账号的 `auth` 阶段证据。
