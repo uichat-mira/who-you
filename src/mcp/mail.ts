@@ -1,5 +1,5 @@
 import { z } from "zod";
-import type { McpServer } from "@modelcontextprotocol/server";
+import type { ToolRegistrar } from "./tool-registrar";
 import type { MailServices } from "../mail/config";
 import {
 	buildDownloadUrl,
@@ -280,7 +280,7 @@ const attachmentJson = (attachment: AttachmentRecord): Record<string, unknown> =
  * token-derived account id and never accepts an account id from the model.
  */
 export function registerMailTools(
-	server: McpServer,
+	server: ToolRegistrar,
 	principal: WhoYouPrincipal,
 	services: MailServices,
 ): void {

@@ -1,5 +1,5 @@
 import { z } from "zod";
-import type { McpServer } from "@modelcontextprotocol/server";
+import type { ToolRegistrar } from "./tool-registrar";
 import type { MailServices } from "../mail/config";
 import type { JobAnnotationRecord, JobRecord, JobStageRecord } from "../mail/job-store";
 import {
@@ -145,7 +145,7 @@ const jobFailure = (result: JobFailure): ToolResult =>
 	failure(result.code, JOB_FAILURE_MESSAGES[result.code]);
 
 export function registerJobTools(
-	server: McpServer,
+	server: ToolRegistrar,
 	principal: WhoYouPrincipal,
 	services: MailServices,
 ): void {

@@ -78,7 +78,10 @@ export {
 	SERVICE_CAPABILITIES_RESOURCE_URI,
 	SERVICE_CAPABILITIES_SCHEMA,
 	SERVICE_CAPABILITIES_SCHEMA_VERSION,
+	serializeServiceCapabilitiesForScopes,
 	serializeServiceCapabilitiesManifest,
+	serviceCapabilitiesForScopes,
+	visibleToolNames,
 } from "../src/mcp/service-capabilities";
 
 export {

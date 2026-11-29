@@ -136,8 +136,7 @@ try {
     assert.ok(!searched.isError,JSON.stringify(searched.structuredContent));
     const text=JSON.stringify(searched.structuredContent);
     assert.match(text,/Synthetic owner message/);assert.doesNotMatch(text,/Synthetic other message/);
-    const denied=await client.callTool({name:"whoyou_mailbox_sync",arguments:{mailboxId:"mbx_alice"}});
-    assert.equal(denied.structuredContent.error,"insufficient_scope");
+    await assert.rejects(client.callTool({name:"whoyou_mailbox_sync",arguments:{mailboxId:"mbx_alice"}}),/disabled/);
     const serviceRevoked=await rpc("POST","/v1/application-services/"+appId+"/mail/revoke",alice.sessionToken,body);
     assert.equal(serviceRevoked.statusCode,200,serviceRevoked.body);
     assert.deepEqual((await rpc("GET","/v1/application-services",alice.sessionToken)).json().services,[]);

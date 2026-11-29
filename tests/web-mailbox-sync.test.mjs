@@ -703,16 +703,22 @@ test("manual sync requires a write credential and refuses read-only callers", as
 
 		const readOnly = await mcpClient(mf, await accessCredential("account-sync-owner"));
 		try {
-			const denied = await readOnly.callTool({
-				name: "whoyou_mailbox_sync",
-				arguments: { mailboxId },
-			});
-			assert.equal(denied.structuredContent.error, "insufficient_scope");
-			const foreign = await readOnly.callTool({
-				name: "whoyou_mailbox_sync",
-				arguments: { mailboxId: "mbx_not_this_account" },
-			});
-			assert.equal(foreign.structuredContent.error, "insufficient_scope");
+			// The write tool is not part of a read-only credential's catalog,
+			// so the call is rejected before the handler can use a provider.
+			await assert.rejects(
+				readOnly.callTool({
+					name: "whoyou_mailbox_sync",
+					arguments: { mailboxId },
+				}),
+				/disabled/,
+			);
+			await assert.rejects(
+				readOnly.callTool({
+					name: "whoyou_mailbox_sync",
+					arguments: { mailboxId: "mbx_not_this_account" },
+				}),
+				/disabled/,
+			);
 			assert.equal(trace.googleRefreshes ?? 0, 0, "no credential is used without write scope");
 		} finally {
 			await readOnly.close();
