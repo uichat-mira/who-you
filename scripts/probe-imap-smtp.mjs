@@ -491,7 +491,7 @@ const run = async () => {
 		console.log(body);
 	}
 
-	const blocking = Object.values(report.providers).some(isPreflightBlocked);
+	const blocking = Object.values(report.providers).some((entry) => isPreflightBlocked(entry));
 	process.exit(blocking ? 1 : 0);
 };
 
