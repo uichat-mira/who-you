@@ -5,7 +5,7 @@ OPS-048 实现合同；部署验收另行记录。每个部署独立配置稳定
 ## 部署绑定
 - WHOYOU_APP_ID：部署时生成的稳定随机标识（例如 UUID），不能随 Worker 重启生成。迁移已有实例时保持不变。
 - WHOYOU_APP_SECRET：部署时用安全随机数生成至少 32 字节并通过秘密管理系统存放；仅用于登记验证，不是 OAuth client_secret。它同时是尚未发生实例内轮换时的 bootstrap Secret；不要输出到日志、源码或公开页面。
-- WHOYOU_MANIFEST_REVISION：正整数，声明变更时递增；变更后用户需重新授权。
+- WHOYOU_MANIFEST_REVISION：正整数；除顶层 `iconUrl` 外的声明变更须递增，用户需重新授权。纯图标变更保持现有修订号，按下文图标刷新流程处理。
 - MCP_RESOURCE_URL：部署自身精确 HTTPS /mcp URI。网页、回调、OAuth clientId、manifest 和 resource 均从同一 origin 派生。
 - CLOUD_AUTH_ISSUER / CLOUD_AUTH_JWKS_URL：可信 Mira ID HTTPS 授权服务器及公钥。
 - WHOYOU_WEB_SESSION_KEY：部署独立的 32 字节 AES-GCM cookie 密钥。已有旧格式会话不能迁移；重新登录。
@@ -56,7 +56,7 @@ OPS-048 实现合同；部署验收另行记录。每个部署独立配置稳定
 
 ### 图标刷新与上线顺序
 - 仅新增、替换或移除 `iconUrl` 时保持现有 `manifestRevision` 不变。已有 Owner 在 Mira ID「我的应用」用原 Origin、APP_ID 和当前有效 AppSecret 重新提交登记，Mira ID 重新读取并保存 manifest；既有未撤销的服务授权和应用会话不受图标刷新影响。
-- 必须先让生产 Mira ID 上线 OPS-056 合同，再刷新生产登记。旧 Mira ID 会拒绝相同 revision 的图标声明变化；不得为提高 revision 绕过该门禁，也不得新建 APP_ID 或重新登记实例。
+- 必须先让生产 Mira ID 上线 OPS-056 合同，再刷新生产登记。旧 Mira ID 会拒绝相同 revision 的图标声明变化；不得通过提高 revision 绕过该门禁，也不得新建 APP_ID 或删除原登记后重新认领；应使用上文原实例登记刷新流程。
 - 除顶层 `iconUrl` 外的任何声明变化（应用名、首页、OAuth client/callback、登记验证端点、服务名/protocol/resource/scope/capabilities/toolGovernance 等）仍须递增 `WHOYOU_MANIFEST_REVISION` 并重新授权，不能借图标刷新夹带变更。
 
 ## 实例 Owner 查看与轮换 AppSecret（OPS-055）
