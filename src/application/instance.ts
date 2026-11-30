@@ -4,6 +4,8 @@ import { ApplicationSecretRepository, isValidAppSecret, verifyAppSecret } from "
 
 export const APPLICATION_MANIFEST_PATH = "/.well-known/mira-application";
 export const APPLICATION_VERIFY_PATH = "/mira/verify-registration";
+/** Existing public brand asset; never a credential-bearing or upload endpoint. */
+export const APPLICATION_ICON_PATH = "/brand/icon/icon-120.png";
 
 
 export type ApplicationEnv = {
@@ -46,6 +48,7 @@ export function applicationManifest(instance: NonNullable<ReturnType<typeof reso
   return {
     schemaVersion: "1", appId: instance.appId, projectId: "who-you",
     name: "狐邮 Who You", homeUrl: instance.origin + "/",
+    iconUrl: instance.origin + APPLICATION_ICON_PATH,
     manifestRevision: instance.revision,
     oauth: { clientId: instance.clientId, redirectUris: [instance.callback] },
     registrationVerification: { endpoint: instance.origin + APPLICATION_VERIFY_PATH },
