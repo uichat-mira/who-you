@@ -139,7 +139,7 @@ export {
 	openImapSession,
 	searchUids,
 } from "../src/mail/imap-client";
-export { SmtpError, sendSmtpMessage } from "../src/mail/smtp-client";
+export { SmtpError, sendSmtpMessage, verifySmtpLogin } from "../src/mail/smtp-client";
 export { CONNECT_TIMEOUT_MS, IO_TIMEOUT_MS, MailTransportError } from "../src/mail/socket-transport";
 export {
 	IMAP_BACKFILL_MAX_MESSAGES,
