@@ -1,3 +1,4 @@
+import { DEFAULT_CHARSET, decodeBytes, decodeUnlabelled, hasNonAscii } from "./charset";
 import type { MailLimits } from "./limits";
 
 /**
@@ -96,14 +97,13 @@ const binaryToBytes = (binary: string): Uint8Array => {
 	return bytes;
 };
 
-const decodeBytes = (bytes: Uint8Array, charset: string | undefined): string => {
-	const label = charset?.trim().toLowerCase() || "utf-8";
-	try {
-		return new TextDecoder(label).decode(bytes);
-	} catch {
-		return new TextDecoder("utf-8").decode(bytes);
-	}
-};
+/**
+ * Header bytes arrive as a latin1 binary string. A value that is already ASCII is
+ * returned untouched; one carrying raw 8-bit bytes (a GBK subject from an old
+ * Chinese client, for example) is decoded as a whole so no byte is lost.
+ */
+const decodeRawHeader = (value: string): string =>
+	hasNonAscii(value) ? decodeUnlabelled(binaryToBytes(value)) : value;
 
 const base64ToBytes = (value: string): Uint8Array => {
 	const normalized = value.replace(/[^A-Za-z0-9+/=]/g, "");
@@ -192,7 +192,7 @@ const parseHeaders = (headerText: string): RawHeader[] => {
 		}
 		current = {
 			key: line.slice(0, colon).trim().toLowerCase(),
-			value: line.slice(colon + 1).trim(),
+			value: decodeRawHeader(line.slice(colon + 1).trim()),
 		};
 		entries.push(current);
 	}
@@ -231,18 +231,107 @@ const unquote = (value: string): string => {
 	return trimmed;
 };
 
+type ExtendedPart = { base: string; index: number; encoded: boolean; value: string };
+
+/**
+ * Recognises an RFC 2231 parameter name: `name*`, `name*0` or `name*0*`.
+ * Anything else (including a stray `*` inside a value) is an ordinary parameter.
+ */
+const parseExtendedName = (
+	name: string,
+): { base: string; index: number; encoded: boolean } | null => {
+	const star = name.indexOf("*");
+	if (star <= 0) return null;
+	const base = name.slice(0, star);
+	const rest = name.slice(star + 1);
+	// `name*=` is the single-segment form and is always percent-encoded.
+	if (rest === "") return { base, index: 0, encoded: true };
+	const encoded = rest.endsWith("*");
+	const digits = encoded ? rest.slice(0, -1) : rest;
+	if (!/^\d{1,3}$/.test(digits)) return null;
+	return { base, index: Number.parseInt(digits, 10), encoded };
+};
+
+const CHARSET_PREFIX = /^([^']*)'([^']*)'([\s\S]*)$/;
+
+const percentDecode = (value: string): number[] => {
+	const bytes: number[] = [];
+	for (let index = 0; index < value.length; index += 1) {
+		const character = value.charAt(index);
+		if (character === "%" && /^[0-9a-f]{2}$/i.test(value.slice(index + 1, index + 3))) {
+			bytes.push(Number.parseInt(value.slice(index + 1, index + 3), 16));
+			index += 2;
+			continue;
+		}
+		bytes.push(character.charCodeAt(0) & 0xff);
+	}
+	return bytes;
+};
+
+const latin1Bytes = (value: string): number[] => [...value].map((c) => c.charCodeAt(0) & 0xff);
+
+/**
+ * Joins RFC 2231 continuations and decodes their charset. A filename split over
+ * `filename*0*`/`filename*1*` is one value, and the charset lives in the first
+ * segment only. Unencoded continuations are joined as plain text.
+ */
+const resolveExtended = (parts: ExtendedPart[]): [string, string][] => {
+	const groups = new Map<string, ExtendedPart[]>();
+	for (const part of parts) {
+		const list = groups.get(part.base) ?? [];
+		list.push(part);
+		groups.set(part.base, list);
+	}
+	const resolved: [string, string][] = [];
+	for (const [base, list] of groups) {
+		list.sort((a, b) => a.index - b.index);
+		if (!list.some((part) => part.encoded)) {
+			resolved.push([base, list.map((part) => part.value).join("")]);
+			continue;
+		}
+		if (list[0].index !== 0) continue;
+		const segments = list.map((part) => part.value);
+		// RFC 2231 requires `charset'language'value`; clients that omit it are
+		// handled by the same best-effort order as other unlabelled 8-bit values.
+		let charset: string | null = null;
+		const prefix = CHARSET_PREFIX.exec(segments[0]);
+		if (prefix) {
+			charset = prefix[1] || DEFAULT_CHARSET;
+			segments[0] = prefix[3];
+		}
+		const bytes: number[] = [];
+		list.forEach((part, index) => {
+			bytes.push(...(part.encoded ? percentDecode(segments[index]) : latin1Bytes(segments[index])));
+		});
+		resolved.push([base, decodeBytes(new Uint8Array(bytes), charset)]);
+	}
+	return resolved;
+};
+
 const parseParameterized = (input: string | undefined): Parameterized => {
 	const result: Parameterized = { value: "", params: {} };
 	if (!input) return result;
 	const [head, ...rest] = splitParameters(input);
 	result.value = (head ?? "").trim().toLowerCase();
+	const extended: ExtendedPart[] = [];
 	for (const entry of rest) {
 		const equals = entry.indexOf("=");
 		if (equals === -1) continue;
 		const name = entry.slice(0, equals).trim().toLowerCase();
 		if (!name) continue;
-		result.params[name] = unquote(entry.slice(equals + 1));
+		const raw = unquote(entry.slice(equals + 1));
+		const section = parseExtendedName(name);
+		if (section) {
+			extended.push({ ...section, value: raw });
+			continue;
+		}
+		// Plain parameters are already decoded together with their header line in
+		// parseHeaders, so raw GBK `filename="..."` values arrive as real text here.
+		result.params[name] = raw;
 	}
+	// RFC 2231 extended parameters win over their plain ASCII fallback, which is
+	// why `filename*=GBK''...` and `filename*0*=` are resolved after the loop.
+	for (const [name, value] of resolveExtended(extended)) result.params[name] = value;
 	return result;
 };
 

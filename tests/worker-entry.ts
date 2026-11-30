@@ -51,7 +51,13 @@ import {
 type InboundRequest = {
 	from?: string;
 	to: string;
+	/** UTF-8 text form, convenient for ASCII fixtures. */
 	raw: string;
+	/**
+	 * Base64 bytes, used when a fixture must contain raw non-UTF-8 octets such as
+	 * a GBK body (OPS-061). Takes precedence over `raw` when present.
+	 */
+	rawBase64?: string;
 	headers?: Record<string, string>;
 };
 
@@ -59,7 +65,9 @@ function buildEmailMessage(input: InboundRequest): {
 	message: ForwardableEmailMessage;
 	rejectedReason: () => string | null;
 } {
-	const bytes = new TextEncoder().encode(input.raw);
+	const bytes = input.rawBase64
+		? Uint8Array.from(atob(input.rawBase64), (character) => character.charCodeAt(0))
+		: new TextEncoder().encode(input.raw);
 	let rejected: string | null = null;
 	const message = {
 		from: input.from ?? "sender@example.com",
