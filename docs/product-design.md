@@ -28,7 +28,7 @@
 | `https://cloud-auth.tomzlab.cn/account/services` | Cloud Auth | 「关联服务」按实际授权动态投影关联应用服务；狐邮不是编译期静态特例 | 当前 dev 已有实例服务目录及撤销入口；上线状态另行验证 |
 | `https://cloud-auth.tomzlab.cn/account/applications` | Cloud Auth | 「我的应用」管理登记、实例所有权；与普通用户服务授权分离 | 当前 dev 已有真实入口；V1 登记合同见 [应用实例 V1](engineering/mira-application-v1.md) |
 | `https://who-you.tomz.io/account` | Who You | 通过 Mira ID 或本部署实例的本地 Owner 进入狐邮；显示已复核身份、应用访问、邮箱状态及二级公开实例信息 | V1 app-scoped session + OPS-054 本地 Owner 会话；「应用管理」另承载 OPS-055 的 APP_ID / AppSecret 查看与轮换；不将 manifest 声明权限当作当前服务授权 |
-| `https://who-you.tomz.io/account/mailboxes` | Who You | 邮箱配置页：列出当前账号邮箱，承载第三方邮箱连接、重授权与解绑；具体操作必须由已实现的邮箱合同和真实部署能力支撑 | **已实现账号隔离的邮箱列表与状态页；OPS-041 接入 Gmail 连接 / 重授权 / 解绑源码链路。真实 Gmail 可用性仍取决于生产 provider bindings、KEK 与单账号 T4；Microsoft / IMAP-SMTP Web 入口未开放** |
+| `https://who-you.tomz.io/account/mailboxes` | Who You | 邮箱配置页：列出当前账号邮箱，承载第三方邮箱连接、重授权与解绑；具体操作必须由已实现的邮箱合同和真实部署能力支撑 | **已实现账号隔离的邮箱列表与状态页；OPS-041 接入 Gmail 连接 / 重授权 / 解绑源码链路。真实 Gmail 可用性仍取决于生产 provider bindings、KEK 与单账号 T4；OPS-060 开放 IMAP/SMTP 自填入口（163/126/QQ/139/189 预设 + 通用主机），绑定期同时校验 IMAP 与 SMTP 登录；Microsoft Web 入口未开放** |
 | Mira 的 MCP 连接设置 | Mira 各客户端 | Mobile 按 Mira ID 实例授权目录动态呈现插件，使用通用实例级受限凭据；必要时跳至狐邮管理邮箱 | V1 纵切验收由 OPS-053 负责，不将目录模型等同于上线验收 |
 
 **三层归属一句话**：Cloud Auth 管「谁在登录、能否签发服务凭证」；Who You 管「哪些邮箱及凭据归属当前账号、邮件工具如何工作」；Mira 管「用哪些授权的 MCP 工具完成用户任务」。

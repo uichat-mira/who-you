@@ -6,9 +6,9 @@ import { MailTransportError } from "./socket-transport";
  * Minimal IMAP4rev1 polling client (S7e).
  *
  * Only what the sync path needs: capability probing, optional STARTTLS on 143,
- * LOGIN with quoted arguments, SELECT INBOX, UID SEARCH and a BODY.PEEK fetch
- * that never writes the \Seen flag. Response lines and literal sizes are
- * bounded so a hostile server cannot exhaust the Worker's memory.
+ * LOGIN with quoted arguments, RFC 2971 ID, SELECT INBOX, UID SEARCH and a
+ * BODY.PEEK fetch that never writes the \Seen flag. Response lines and literal
+ * sizes are bounded so a hostile server cannot exhaust the Worker's memory.
  */
 
 export type ImapErrorCode =
@@ -98,10 +98,52 @@ const capabilityLines = (response: TaggedResponse): string[] =>
 		.filter((line) => line.toUpperCase().startsWith("* CAPABILITY"))
 		.flatMap((line) => line.slice("* CAPABILITY".length).trim().toUpperCase().split(/\s+/));
 
-const readGreeting = async (connection: MailConnection): Promise<void> => {
-	const greeting = (await connection.readLine()).toUpperCase();
-	if (greeting.startsWith("* OK") || greeting.startsWith("* PREAUTH")) return;
-	throw new ImapError("provider_unreachable");
+/**
+ * RFC 2971 client identification. NetEase (163/126) answers SELECT with
+ * "Unsafe Login" until the client has identified itself, and every provider
+ * measured for OPS-056 advertises `ID`, so this is gated on the capability
+ * rather than on a hostname. A server that rejects the command is not an
+ * error: the session continues without identification.
+ */
+const ID_PARAMS = '("name" "who-you" "version" "1.0" "vendor" "uichat-mira")';
+
+/**
+ * Reads CAPABILITY after login. A server that refuses the command is treated as
+ * "unknown capabilities" rather than a failure, so identification is simply
+ * skipped and every previously working provider keeps its old path.
+ */
+const readCapabilities = async (connection: MailConnection): Promise<string[]> => {
+	try {
+		const response = await runCommand(connection, "CAPABILITY");
+		return response.status === "OK" ? [...new Set(capabilityLines(response))] : [];
+	} catch {
+		return [];
+	}
+};
+
+const announceClientId = async (
+	connection: MailConnection,
+	capabilities: string[],
+): Promise<void> => {
+	if (!capabilities.includes("ID")) return;
+	// Deliberately not `requireOk`: a NO/BAD here must not fail the session.
+	await runCommand(connection, `ID ${ID_PARAMS}`).catch(() => undefined);
+};
+
+/**
+ * Reads the greeting and returns any capability list the server volunteered in
+ * an `[CAPABILITY ...]` response code. RFC 3501 lets a server send these before
+ * any command, and QQ/Gmail do, which saves a round trip.
+ */
+const readGreeting = async (connection: MailConnection): Promise<string[]> => {
+	const greeting = await connection.readLine();
+	const upper = greeting.toUpperCase();
+	if (!upper.startsWith("* OK") && !upper.startsWith("* PREAUTH")) {
+		throw new ImapError("provider_unreachable");
+	}
+	const match = /\[CAPABILITY\s+([^\]]+)\]/i.exec(greeting);
+	if (!match) return [];
+	return [...new Set(match[1].trim().toUpperCase().split(/\s+/).filter(Boolean))];
 };
 
 const login = async (
@@ -119,8 +161,12 @@ const login = async (
 const upgradeIfNeeded = async (
 	connection: MailConnection,
 	input: { host: string; tls: RemoteTransport },
-): Promise<void> => {
-	if (input.tls === "implicit") return;
+	greetingCapabilities: string[],
+): Promise<string[]> => {
+	// Implicit TLS needs no upgrade; reuse whatever the greeting volunteered.
+	if (input.tls === "implicit") return greetingCapabilities;
+	// After STARTTLS the pre-upgrade list is stale by definition, so this path
+	// always re-reads it.
 	const capabilities = await runCommand(connection, "CAPABILITY");
 	requireOk(capabilities, "imap_protocol_error");
 	if (!capabilityLines(capabilities).includes("STARTTLS")) {
@@ -131,6 +177,7 @@ const upgradeIfNeeded = async (
 	await connection.upgradeTls(input.host);
 	const rechecked = await runCommand(connection, "CAPABILITY");
 	requireOk(rechecked, "imap_protocol_error");
+	return [...new Set(capabilityLines(rechecked))];
 };
 
 const integerFrom = (lines: string[], field: string): number | null => {
@@ -153,9 +200,15 @@ export async function openImapSession(
 	close(): Promise<void>;
 }> {
 	try {
-		await readGreeting(connection);
-		await upgradeIfNeeded(connection, input);
+		const greetingCapabilities = await readGreeting(connection);
+		// On 143 the STARTTLS exchange always refreshes CAPABILITY. On implicit
+		// TLS, a greeting `[CAPABILITY ...]` avoids a round trip; otherwise ask.
+		const preLoginCapabilities = await upgradeIfNeeded(connection, input, greetingCapabilities);
 		await login(connection, input.username, input.password);
+		const capabilities = preLoginCapabilities.length
+			? preLoginCapabilities
+			: await readCapabilities(connection);
+		await announceClientId(connection, capabilities);
 	} catch (error) {
 		if (error instanceof ImapError) throw error;
 		if (error instanceof MailTransportError) throw new ImapError("provider_unreachable");

@@ -56,7 +56,7 @@ export type IdentityToolDependencies = {
 const IMAP_LINK_MESSAGES: Record<ImapLinkFailureCode, string> = {
 	invalid_target_host: "The host must be a plain hostname; IP literals and local names are rejected.",
 	invalid_target_port: "Only IMAP 993 (or 143) and SMTP 465/587 are accepted.",
-	provider_identity_mismatch: "The address must equal the SMTP login; relaying for another account is not allowed.",
+	provider_identity_mismatch: "The login must identify the same mailbox as the address; relaying for another account is not allowed.",
 	provider_auth_failed: "The provider rejected the username or app password.",
 	provider_unreachable: "The provider could not be reached; nothing was stored.",
 	provider_tls_required: "The provider did not offer STARTTLS; plaintext submission is refused.",
@@ -193,7 +193,7 @@ export function registerIdentityTools(
 			inputSchema: z.object({
 				provider: z.enum(["gmail", "microsoft", "imap_smtp"]),
 				confirmationCredential: z.string().trim().min(1).max(8192),
-				/** imap_smtp only: the address, its SMTP login and the two endpoints. */
+				/** imap_smtp only: the address, its login (full address or local part) and the two endpoints. */
 				address: z.string().trim().min(1).max(320).optional(),
 				username: z.string().trim().min(1).max(320).optional(),
 				imapHost: z.string().trim().min(1).max(253).optional(),

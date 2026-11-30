@@ -1,6 +1,7 @@
 import type { MailConnection } from "./socket-transport";
 import { MailTransportError } from "./socket-transport";
 import type { RemoteTransport } from "./remote-target";
+import { identityMatchesAddress } from "./identity-match";
 
 /**
  * Minimal SMTP submission client (S7e).
@@ -109,6 +110,49 @@ const envelopeAddress = (value: string): string => {
 	return value;
 };
 
+/**
+ * Greeting, optional STARTTLS upgrade and a second EHLO. Shared by submission
+ * and by the link-time check so both speak to the server identically.
+ */
+const openSubmissionChannel = async (
+	connection: MailConnection,
+	input: { host: string; tls: RemoteTransport },
+): Promise<void> => {
+	expect(await readReply(connection), 220, "provider_unreachable");
+
+	if (input.tls === "starttls") {
+		const capabilities = await sendCommand(connection, "EHLO who-you", 250, "smtp_rejected");
+		if (!advertisesStartTls(capabilities)) throw new SmtpError("provider_tls_required");
+		await sendCommand(connection, "STARTTLS", 220, "provider_tls_required");
+		await connection.upgradeTls(input.host);
+	}
+
+	await sendCommand(connection, "EHLO who-you", 250, "smtp_rejected");
+};
+
+/**
+ * Proves the SMTP credential works without sending anything (OPS-059).
+ *
+ * Linking previously verified only IMAP, so a wrong SMTP host or password
+ * surfaced at the first real send instead of at link time. This runs the same
+ * handshake and AUTH as submission, then QUITs: no MAIL FROM, no RCPT TO, no
+ * DATA, so no message is ever enqueued and no receipt can exist.
+ */
+export async function verifySmtpLogin(
+	connection: MailConnection,
+	input: { host: string; tls: RemoteTransport; username: string; password: string },
+): Promise<void> {
+	try {
+		await openSubmissionChannel(connection, input);
+		await authenticate(connection, input.username, input.password);
+		await connection.write("QUIT\r\n").catch(() => undefined);
+	} catch (error) {
+		if (error instanceof SmtpError) throw error;
+		if (error instanceof MailTransportError) throw new SmtpError("provider_unreachable");
+		throw new SmtpError("provider_unreachable");
+	}
+}
+
 export async function sendSmtpMessage(
 	connection: MailConnection,
 	input: {
@@ -124,22 +168,14 @@ export async function sendSmtpMessage(
 	},
 ): Promise<{ messageId: string | null }> {
 	// Checked before the greeting is even read, so a mismatched sender never
-	// causes the password to leave the Worker.
-	if (input.from.trim().toLowerCase() !== input.username.trim().toLowerCase()) {
+	// causes the password to leave the Worker. The login may be the full address
+	// or just its local part (189), but it must identify the same mailbox.
+	if (!identityMatchesAddress(input.from, input.username)) {
 		throw new SmtpError("provider_identity_mismatch");
 	}
 
 	try {
-		expect(await readReply(connection), 220, "provider_unreachable");
-
-		if (input.tls === "starttls") {
-			const capabilities = await sendCommand(connection, "EHLO who-you", 250, "smtp_rejected");
-			if (!advertisesStartTls(capabilities)) throw new SmtpError("provider_tls_required");
-			await sendCommand(connection, "STARTTLS", 220, "provider_tls_required");
-			await connection.upgradeTls(input.host);
-		}
-
-		await sendCommand(connection, "EHLO who-you", 250, "smtp_rejected");
+		await openSubmissionChannel(connection, input);
 		await authenticate(connection, input.username, input.password);
 
 		const from = envelopeAddress(input.from);
