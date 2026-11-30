@@ -850,6 +850,7 @@ export default {
 			const services = resolved.services;
 			const transport = createFakeTransport({
 				imapScript: (input.imapScript as ImapScript | undefined) ?? "ok",
+				smtpScript: (input.smtpScript as SmtpScript | undefined) ?? "ok",
 				uidValidity: Number(input.uidValidity ?? 42),
 			});
 			const result = await linkImapIdentity(
