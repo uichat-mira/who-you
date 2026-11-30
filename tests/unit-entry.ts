@@ -134,6 +134,12 @@ export {
 } from "../src/mail/remote-target";
 export { identityMatchesAddress } from "../src/mail/identity-match";
 export {
+	CUSTOM_PRESET_ENTRY,
+	IMAP_PRESETS,
+	listImapPresets,
+	resolveImapPreset,
+} from "../src/mail/imap-presets";
+export {
 	ImapError,
 	fetchRawMessage,
 	openImapSession,
