@@ -15,13 +15,19 @@
  * turn the Worker into an open relay.
  */
 
-const CONTROL_CHARS = /[\u0000-\u001f\u007f]/;
+/** C0 controls and DEL would reach an IMAP/SMTP command line. */
+const hasControlCharacter = (value: string): boolean => {
+	for (const char of value) {
+		const code = char.codePointAt(0) ?? 0;
+		if (code < 0x20 || code === 0x7f) return true;
+	}
+	return false;
+};
 
 const normalize = (value: string): string | null => {
 	const trimmed = value.trim().toLowerCase();
 	if (!trimmed) return null;
-	// CR/LF here would reach an IMAP/SMTP command line; fail closed instead.
-	if (CONTROL_CHARS.test(trimmed)) return null;
+	if (hasControlCharacter(trimmed)) return null;
 	if (/\s/.test(trimmed)) return null;
 	return trimmed;
 };
