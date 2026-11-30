@@ -15,6 +15,14 @@ export {
 	sanitizeFilename,
 } from "../src/mail/mime";
 export { normalizeSearchQuery } from "../src/mail/search";
+export {
+	DEFAULT_CHARSET,
+	decodeBytes,
+	decodeStrict,
+	decodeUnlabelled,
+	hasNonAscii,
+	normalizeCharsetLabel,
+} from "../src/mail/charset";
 export { LOCAL_PART_RULES, decideLocalPart } from "../src/mail/provision";
 export { createResendMailSender } from "../src/mail/send";
 export {
@@ -132,13 +140,20 @@ export {
 	quoteImapString,
 	validateRemoteTarget,
 } from "../src/mail/remote-target";
+export { identityMatchesAddress } from "../src/mail/identity-match";
+export {
+	CUSTOM_PRESET_ENTRY,
+	IMAP_PRESETS,
+	listImapPresets,
+	resolveImapPreset,
+} from "../src/mail/imap-presets";
 export {
 	ImapError,
 	fetchRawMessage,
 	openImapSession,
 	searchUids,
 } from "../src/mail/imap-client";
-export { SmtpError, sendSmtpMessage } from "../src/mail/smtp-client";
+export { SmtpError, sendSmtpMessage, verifySmtpLogin } from "../src/mail/smtp-client";
 export { CONNECT_TIMEOUT_MS, IO_TIMEOUT_MS, MailTransportError } from "../src/mail/socket-transport";
 export {
 	IMAP_BACKFILL_MAX_MESSAGES,

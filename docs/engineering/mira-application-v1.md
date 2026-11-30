@@ -5,7 +5,7 @@ OPS-048 实现合同；部署验收另行记录。每个部署独立配置稳定
 ## 部署绑定
 - WHOYOU_APP_ID：部署时生成的稳定随机标识（例如 UUID），不能随 Worker 重启生成。迁移已有实例时保持不变。
 - WHOYOU_APP_SECRET：部署时用安全随机数生成至少 32 字节并通过秘密管理系统存放；仅用于登记验证，不是 OAuth client_secret。它同时是尚未发生实例内轮换时的 bootstrap Secret；不要输出到日志、源码或公开页面。
-- WHOYOU_MANIFEST_REVISION：正整数，声明变更时递增；变更后用户需重新授权。
+- WHOYOU_MANIFEST_REVISION：正整数；除顶层 `iconUrl` 外的声明变更须递增，用户需重新授权。纯图标变更保持现有修订号，按下文图标刷新流程处理。
 - MCP_RESOURCE_URL：部署自身精确 HTTPS /mcp URI。网页、回调、OAuth clientId、manifest 和 resource 均从同一 origin 派生。
 - CLOUD_AUTH_ISSUER / CLOUD_AUTH_JWKS_URL：可信 Mira ID HTTPS 授权服务器及公钥。
 - WHOYOU_WEB_SESSION_KEY：部署独立的 32 字节 AES-GCM cookie 密钥。已有旧格式会话不能迁移；重新登录。
@@ -13,6 +13,51 @@ OPS-048 实现合同；部署验收另行记录。每个部署独立配置稳定
 
 ## 登记与登录
 在 Mira ID 我的应用中输入 HTTPS Origin、APP_ID、AppSecret。公开 GET /.well-known/mira-application 自动声明回调和只读 mail 服务；POST /mira/verify-registration 只接受精确 appId 与当前有效 AppSecret，并仅返回 ok/appId。部署验证使用 Cloud Auth 当前合同，不能把 AppSecret 传给 OAuth。
+
+## 应用图标与品牌元信息（OPS-057）
+公开 manifest 顶层 `iconUrl` 使用本实例的已验证 Origin 派生，指向既有品牌资产 `/brand/icon/icon-120.png`（源文件 `public/brand/icon/icon-120.png`）。不新增图标上传、代理或第二份品牌副本，也不硬编码生产域名。Mira ID 只保存并投影该 URL 为授权目录的可选 `appIconUrl`，不抓取图片；图标是展示元信息，不证明身份、所有权或服务授权。
+
+顶层 `name` 是应用名（当前「狐邮 Who You」），`services[].name` 是服务名（当前「狐邮邮件服务」）。两者用途不同，不互相推断或混用。
+
+最小可复制声明示例（`mail-a.example` 仅示意，实际值由部署派生）：
+
+```json
+{
+  "schemaVersion": "1",
+  "appId": "app-instance-a",
+  "projectId": "who-you",
+  "name": "狐邮 Who You",
+  "homeUrl": "https://mail-a.example/",
+  "iconUrl": "https://mail-a.example/brand/icon/icon-120.png",
+  "manifestRevision": 1,
+  "oauth": {
+    "clientId": "https://mail-a.example/oauth-client",
+    "redirectUris": ["https://mail-a.example/auth/callback"]
+  },
+  "registrationVerification": {
+    "endpoint": "https://mail-a.example/mira/verify-registration"
+  },
+  "services": [{
+    "serviceId": "mail",
+    "name": "狐邮邮件服务",
+    "type": "mcp",
+    "protocol": {
+      "name": "mcp",
+      "version": "2026-07-28",
+      "endpoint": "https://mail-a.example/mcp"
+    },
+    "resource": "https://mail-a.example/mcp",
+    "scopes": ["whoyou.read"]
+  }]
+}
+```
+
+图标地址必须是已验证 Origin 下的公开 HTTPS 图片；不得含用户名、密码、fragment 或凭据参数。终端加载图标时不携带 Cloud Session、服务票据、AppSecret 或用户 cookie，只允许同源公开 HTTPS，拒绝不安全目标及重定向，限制图片类型、大小与时限。图片缺失、获取失败或不符合约束时必须使用通用占位，不得回退到跨源地址、推测身份或伪造品牌。[OPS-056 图标合同](https://github.com/uichat-mira/cloud-auth/blob/dev/docs/open-platform-protocol-v1.md#33-声明验证刷新与信任) 已在 cloud-auth dev 合入（`1a7e4e473da64862f8a969dc2ca1f9a348ba8f0a`）；接入细则见[开放平台开发指南](https://github.com/uichat-mira/cloud-auth/blob/dev/docs/open-platform-developer-guide.md)。
+
+### 图标刷新与上线顺序
+- 仅新增、替换或移除 `iconUrl` 时保持现有 `manifestRevision` 不变。已有 Owner 在 Mira ID「我的应用」用原 Origin、APP_ID 和当前有效 AppSecret 重新提交登记，Mira ID 重新读取并保存 manifest；既有未撤销的服务授权和应用会话不受图标刷新影响。
+- 必须先让生产 Mira ID 上线 OPS-056 合同，再刷新生产登记。旧 Mira ID 会拒绝相同 revision 的图标声明变化；不得通过提高 revision 绕过该门禁，也不得新建 APP_ID 或删除原登记后重新认领；应使用上文原实例登记刷新流程。
+- 除顶层 `iconUrl` 外的任何声明变化（应用名、首页、OAuth client/callback、登记验证端点、服务名/protocol/resource/scope/capabilities/toolGovernance 等）仍须递增 `WHOYOU_MANIFEST_REVISION` 并重新授权，不能借图标刷新夹带变更。
 
 ## 实例 Owner 查看与轮换 AppSecret（OPS-055）
 - APP_ID 稳定不变。AppSecret 是实例管理登记凭据，不是 OAuth client_secret、MCP bearer、用户登录密码或 Owner session key。

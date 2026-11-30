@@ -100,11 +100,25 @@ test("S7e: IMAP/SMTP link, sync, send and unlink keep secrets and hosts private"
 			0,
 		);
 
+		// OPS-059: a rejected SMTP password fails the link before anything is stored.
+		const badSmtp = await post(mf, "/__imap/link", linkRequest({ smtpScript: "auth_fail" }));
+		const badSmtpBody = await badSmtp.json();
+		assert.equal(badSmtpBody.ok, false);
+		assert.equal(badSmtpBody.code, "provider_auth_failed");
+		assert.equal(
+			await db
+				.prepare("SELECT COUNT(*) AS total FROM mailbox_remote_targets")
+				.first()
+				.then((row) => row.total),
+			0,
+		);
+
 		const created = await post(mf, "/__imap/link", linkRequest());
 		const linkBody = await created.json();
 		assert.equal(linkBody.ok, true);
 		assert.equal(linkBody.address, "linked@example.net");
-		assert.equal(linkBody.connectCalls, 1);
+		// OPS-059: linking verifies IMAP and SMTP, so both endpoints are dialled.
+		assert.equal(linkBody.connectCalls, 2);
 		const mailboxId = linkBody.mailboxId;
 
 		// The password exists twice, sealed, and the endpoint row is scoped.

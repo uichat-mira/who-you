@@ -2,6 +2,8 @@ import type { CredentialKeys, CredentialRepository } from "./credentials";
 import { openImapSession } from "./imap-client";
 import { ImapError } from "./imap-client";
 import { IMAP_BACKFILL_WINDOW_MS } from "./imap-sync";
+import { identityMatchesAddress } from "./identity-match";
+import { SmtpError, verifySmtpLogin } from "./smtp-client";
 import type { MailLimits } from "./limits";
 import { validateRemoteTarget, type RemoteTarget } from "./remote-target";
 import type { RemoteTargetRepository } from "./remote-targets";
@@ -14,10 +16,12 @@ import type { MailRepository } from "./store";
  * Link lifecycle for a user-supplied IMAP/SMTP identity (S7e).
  *
  * Unlike OAuth, the address is user input, so the strongest available proof of
- * ownership is a successful IMAP login with the same account that will send.
- * The host is validated before any socket is opened, the identity must match
- * the SMTP login exactly (anti-relay), and every failure is a fixed code that
- * reveals nothing about the target.
+ * ownership is a successful login with the same account that will send. Both
+ * endpoints are verified before anything is persisted: IMAP must open INBOX and
+ * SMTP must accept AUTH (OPS-059), so a wrong host or password fails at link
+ * time instead of at the first real send. The host is validated before any
+ * socket is opened, the login must identify the same mailbox (anti-relay), and
+ * every failure is a fixed code that reveals nothing about the target.
  */
 
 export type ImapLinkFailureCode =
@@ -68,6 +72,14 @@ const mapSessionFailure = (error: unknown): ImapLinkFailureCode => {
 		if (error.code === "provider_tls_required") return "provider_tls_required";
 		return "provider_unreachable";
 	}
+	if (error instanceof SmtpError) {
+		if (error.code === "provider_auth_failed") return "provider_auth_failed";
+		if (error.code === "provider_tls_required") return "provider_tls_required";
+		// `smtp_rejected` means the server answered but refused the exchange;
+		// from the caller's point of view the link simply could not be verified.
+		if (error.code === "smtp_rejected") return "link_failed";
+		return "provider_unreachable";
+	}
 	if (error instanceof MailTransportError) return "provider_unreachable";
 	return "link_failed";
 };
@@ -101,6 +113,34 @@ const verifyImapLogin = async (
 	}
 };
 
+/**
+ * Verifies the credentials against the SMTP endpoint without sending a message
+ * (OPS-059). Only the handshake and AUTH run, so a wrong host or password is
+ * reported at link time rather than at the first real send.
+ */
+const verifySmtpTarget = async (
+	transport: MailTransport,
+	target: RemoteTarget,
+	username: string,
+	password: string,
+): Promise<void> => {
+	const connection = await transport.connect({
+		host: target.host,
+		port: target.port,
+		tls: target.tls,
+	});
+	try {
+		await verifySmtpLogin(connection, {
+			host: target.host,
+			tls: target.tls,
+			username,
+			password,
+		});
+	} finally {
+		await connection.close().catch(() => undefined);
+	}
+};
+
 export async function linkImapIdentity(
 	deps: LinkImapIdentityDependencies,
 	input: LinkImapIdentityInput,
@@ -121,7 +161,9 @@ export async function linkImapIdentity(
 
 	const address = input.address.trim().toLowerCase();
 	const username = input.username.trim().toLowerCase();
-	if (!address || address !== username) return { ok: false, code: "provider_identity_mismatch" };
+	if (!identityMatchesAddress(address, username)) {
+		return { ok: false, code: "provider_identity_mismatch" };
+	}
 	if (!deps.keys) return { ok: false, code: "credential_vault_unavailable" };
 	if (!deps.transport) return { ok: false, code: "provider_unreachable" };
 
@@ -137,6 +179,14 @@ export async function linkImapIdentity(
 		await verifyImapLogin(
 			deps.transport,
 			imap.target,
+			username,
+			input.appPassword,
+		);
+		// Verified before any row or credential is written, so a wrong SMTP
+		// endpoint leaves nothing behind (OPS-059).
+		await verifySmtpTarget(
+			deps.transport,
+			smtp.target,
 			username,
 			input.appPassword,
 		);
