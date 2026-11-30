@@ -1,6 +1,7 @@
 import type { MailConnection } from "./socket-transport";
 import { MailTransportError } from "./socket-transport";
 import type { RemoteTransport } from "./remote-target";
+import { identityMatchesAddress } from "./identity-match";
 
 /**
  * Minimal SMTP submission client (S7e).
@@ -124,8 +125,9 @@ export async function sendSmtpMessage(
 	},
 ): Promise<{ messageId: string | null }> {
 	// Checked before the greeting is even read, so a mismatched sender never
-	// causes the password to leave the Worker.
-	if (input.from.trim().toLowerCase() !== input.username.trim().toLowerCase()) {
+	// causes the password to leave the Worker. The login may be the full address
+	// or just its local part (189), but it must identify the same mailbox.
+	if (!identityMatchesAddress(input.from, input.username)) {
 		throw new SmtpError("provider_identity_mismatch");
 	}
 

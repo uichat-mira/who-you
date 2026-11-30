@@ -132,6 +132,7 @@ export {
 	quoteImapString,
 	validateRemoteTarget,
 } from "../src/mail/remote-target";
+export { identityMatchesAddress } from "../src/mail/identity-match";
 export {
 	ImapError,
 	fetchRawMessage,

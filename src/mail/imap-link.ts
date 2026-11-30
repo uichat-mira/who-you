@@ -2,6 +2,7 @@ import type { CredentialKeys, CredentialRepository } from "./credentials";
 import { openImapSession } from "./imap-client";
 import { ImapError } from "./imap-client";
 import { IMAP_BACKFILL_WINDOW_MS } from "./imap-sync";
+import { identityMatchesAddress } from "./identity-match";
 import type { MailLimits } from "./limits";
 import { validateRemoteTarget, type RemoteTarget } from "./remote-target";
 import type { RemoteTargetRepository } from "./remote-targets";
@@ -121,7 +122,9 @@ export async function linkImapIdentity(
 
 	const address = input.address.trim().toLowerCase();
 	const username = input.username.trim().toLowerCase();
-	if (!address || address !== username) return { ok: false, code: "provider_identity_mismatch" };
+	if (!identityMatchesAddress(address, username)) {
+		return { ok: false, code: "provider_identity_mismatch" };
+	}
 	if (!deps.keys) return { ok: false, code: "credential_vault_unavailable" };
 	if (!deps.transport) return { ok: false, code: "provider_unreachable" };
 
