@@ -1,5 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { Buffer } from "node:buffer";
 import { connect, seedMailbox, seedTwoAccounts, withWorker } from "./workerd-harness.mjs";
 
 const simpleRaw = (messageId, subject, body) =>
@@ -312,6 +313,72 @@ test("attachments are listed and inlined only below the configured ceiling", asy
 			assert.equal(content.structuredContent.untrusted, true);
 			assert.ok(content.structuredContent.contentBase64.length > 0);
 			assert.match(content.content[0].text, /UNTRUSTED_EMAIL_CONTENT/);
+		} finally {
+			await client.close();
+		}
+	});
+});
+
+test("a GBK-labelled message is stored and read back as correct Chinese", async () => {
+	// Real GBK bytes: 测试主题 as the subject, 中文 as the body, 测试.txt as the name.
+	const gbkSubject = Buffer.from([0xb2, 0xe2, 0xca, 0xd4, 0xd6, 0xf7, 0xcc, 0xe2]);
+	const gbkBody = Buffer.from([0xd6, 0xd0, 0xce, 0xc4]);
+	const gbkName = Buffer.from([0xb2, 0xe2, 0xca, 0xd4, 0x2e, 0x74, 0x78, 0x74]);
+	const raw = Buffer.concat([
+		Buffer.from([
+			"From: sender@163.com",
+			"To: alpha@tomlab.cn",
+			`Subject: =?GBK?B?${gbkSubject.toString("base64")}?=`,
+			"Message-ID: <gbk-1@163.com>",
+			"MIME-Version: 1.0",
+			'Content-Type: multipart/mixed; boundary="b"',
+			"",
+			"--b",
+			'Content-Type: text/plain; charset="gbk"',
+			"Content-Transfer-Encoding: 8bit",
+			"",
+		].join("\r\n") + "\r\n", "latin1"),
+		gbkBody,
+		Buffer.from([
+			"",
+			"--b",
+			"Content-Type: application/octet-stream",
+			`Content-Disposition: attachment; filename*=GBK''`
+				+ [...gbkName].map((byte) => "%" + byte.toString(16).toUpperCase()).join(""),
+			"Content-Transfer-Encoding: base64",
+			"",
+			Buffer.from("data").toString("base64"),
+			"--b--",
+			"",
+		].join("\r\n"), "latin1"),
+	]);
+
+	await withWorker({}, async ({ mf, db }) => {
+		await seedTwoAccounts(db);
+		const inbound = await postInbound(mf, {
+			to: "alpha@tomlab.cn",
+			raw: "",
+			rawBase64: raw.toString("base64"),
+		});
+		assert.equal(inbound.rejected, null);
+
+		const client = await connect(mf, "fixture-consumer-1");
+		try {
+			const found = await client.callTool({
+				name: "whoyou_mail_search",
+				arguments: { query: "中文" },
+			});
+			assert.equal(found.structuredContent.messages.length, 1);
+			const summary = found.structuredContent.messages[0];
+			assert.equal(summary.subject, "测试主题");
+
+			const message = await client.callTool({
+				name: "whoyou_mail_message_get",
+				arguments: { messageId: summary.id, include: "text" },
+			});
+			assert.match(message.structuredContent.body, /中文/);
+			assert.doesNotMatch(message.structuredContent.body, /\uFFFD|ï¿½/);
+			assert.equal(message.structuredContent.attachments[0].filename, "测试.txt");
 		} finally {
 			await client.close();
 		}
