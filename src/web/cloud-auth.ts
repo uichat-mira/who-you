@@ -10,6 +10,13 @@ import {
   type AppSecretStatus,
 } from "../application/app-secret";
 import { listIdentities, unlinkMailbox } from "../mail/identity";
+import { linkImapIdentity } from "../mail/imap-link";
+import {
+  CUSTOM_PRESET_ENTRY,
+  listImapPresets,
+  resolveImapPreset,
+  type ImapPreset,
+} from "../mail/imap-presets";
 import { startGmailLink } from "../mail/gmail-link";
 import { syncGmailMailbox } from "../mail/gmail-sync";
 import { normalizeDomain } from "../mail/address";
@@ -887,7 +894,12 @@ async function startWebGmailLink(env: WhoYouEnv, principal: WebPrincipal): Promi
 }
 
 type GmailUnlinkOutcome = { ok: true } | { ok: false; code: string };
-async function unlinkWebGmail(
+/**
+ * Unlinks a third-party mailbox the signed-in human owns. Both Gmail and
+ * IMAP/SMTP go through the same `unlinkMailbox`, which already shreds the
+ * provider-specific credential rows and, for IMAP/SMTP, the endpoint row.
+ */
+async function unlinkWebMailbox(
   env: WhoYouEnv,
   principal: WebPrincipal,
   mailboxId: string,
@@ -896,7 +908,8 @@ async function unlinkWebGmail(
   if (!listed.ok) return { ok: false, code: listed.error };
   const mailbox = listed.mailboxes.find((entry) => entry.mailboxId === mailboxId);
   if (!mailbox) return { ok: true };
-  if (mailbox.kind !== "third_party" || mailbox.provider !== "gmail") {
+  if (mailbox.kind !== "third_party"
+      || (mailbox.provider !== "gmail" && mailbox.provider !== "imap_smtp")) {
     return { ok: false, code: "mailbox_not_gmail" };
   }
   if (!resolveCredentialKeys(env)) return { ok: false, code: "credential_vault_unavailable" };
@@ -913,10 +926,61 @@ async function unlinkWebGmail(
   return result.ok ? { ok: true } : { ok: false, code: result.code };
 }
 
+type WebImapLink =
+  | { ok: true; address: string }
+  | { ok: false; code: string };
+
+/** IMAP/SMTP readiness is a local capability statement, not a provider claim. */
+function imapWebReady(env: WhoYouEnv): boolean {
+  return Boolean(env.DB && env.MAIL_BUCKET && resolveCredentialKeys(env));
+}
+
+/**
+ * Links a user-supplied IMAP/SMTP identity from the Web form (OPS-060).
+ *
+ * This is a human-only same-origin POST. It reuses the same `linkImapIdentity`
+ * the MCP tool calls, so host validation, identity matching and the bind-time
+ * IMAP+SMTP credential check are identical on both surfaces. The form never
+ * echoes the password back, and no host is logged.
+ */
+async function linkWebImap(
+  env: WhoYouEnv,
+  principal: WebPrincipal,
+  input: {
+    address: string;
+    username: string;
+    imapHost: string;
+    imapPort: number;
+    smtpHost: string;
+    smtpPort: number;
+    appPassword: string;
+  },
+): Promise<WebImapLink> {
+  if (!imapWebReady(env)) return { ok: false, code: "provider_not_configured" };
+  const resolved = createMailServices(env);
+  if (!resolved.ok) return { ok: false, code: resolved.reason };
+  const services = resolved.services;
+  const verified = await verifyPrincipal(env, principal);
+  if (!verified) return { ok: false, code: "authentication_link_unavailable" };
+  const result = await linkImapIdentity(
+    {
+      repository: services.repository,
+      credentials: services.credentials,
+      keys: services.credentialKeys,
+      syncStates: services.syncStates,
+      limits: services.limits,
+      remoteTargets: services.remoteTargets,
+      transport: services.transport,
+      now: Date.now(),
+    },
+    { accountId: verified.accountId, ...input },
+  );
+  return result.ok ? { ok: true, address: result.address } : { ok: false, code: result.code };
+}
+
 type WebGmailSync =
   | { ok: true; counts: SyncCounts }
   | { ok: false; code: string };
-
 /**
  * Starts one bounded Gmail batch for the verified human account; the existing
  * sync lease and owner checks are shared with the MCP business implementation.
@@ -983,7 +1047,13 @@ function syncRedirectLocation(sync: WebGmailSync): string {
 type MailboxNotice = GmailCallbackNotice
   | "gmail_unlinked" | "gmail_unlink_failed" | "gmail_unlink_busy" | "gmail_unavailable"
   | "gmail_sync_completed" | "gmail_sync_busy" | "gmail_sync_reauth"
-  | "gmail_sync_failed" | "gmail_sync_unavailable" | "gmail_sync_rejected";
+  | "gmail_sync_failed" | "gmail_sync_unavailable" | "gmail_sync_rejected"
+  | "imap_linked" | "imap_unavailable"
+  | "imap_invalid_target_host" | "imap_invalid_target_port"
+  | "imap_provider_identity_mismatch" | "imap_provider_auth_failed"
+  | "imap_provider_unreachable" | "imap_provider_tls_required"
+  | "imap_credential_vault_unavailable" | "imap_address_already_linked"
+  | "imap_link_failed";
 const MAILBOX_NOTICE_MESSAGES: Record<MailboxNotice, { tone: "ok" | "error"; text: string }> = {
   gmail_connected: { tone: "ok", text: "Gmail 已连接。邮箱地址来自 Google 授权结果。" },
   gmail_relinked: { tone: "ok", text: "Gmail 授权已更新。" },
@@ -999,6 +1069,17 @@ const MAILBOX_NOTICE_MESSAGES: Record<MailboxNotice, { tone: "ok" | "error"; tex
   gmail_sync_failed: { tone: "error", text: "本次 Gmail 同步失败，未标记为成功。" },
   gmail_sync_unavailable: { tone: "error", text: "当前运行环境缺少 Gmail 同步所需配置。" },
   gmail_sync_rejected: { tone: "error", text: "同步请求被拒绝；没有读取任何邮件。" },
+  imap_linked: { tone: "ok", text: "IMAP/SMTP 邮箱已连接。IMAP 与 SMTP 均已通过登录验证。" },
+  imap_unavailable: { tone: "error", text: "当前运行环境缺少凭据加密能力或邮件存储，无法连接自填邮箱。" },
+  imap_invalid_target_host: { tone: "error", text: "服务器地址无效：只接受主机名，不接受 IP 地址或本地域名。" },
+  imap_invalid_target_port: { tone: "error", text: "端口不受支持：IMAP 仅 993（或 143），SMTP 仅 465/587。" },
+  imap_provider_identity_mismatch: { tone: "error", text: "登录名必须属于同一个邮箱；不接受代发其他账号。" },
+  imap_provider_auth_failed: { tone: "error", text: "服务商拒绝了登录名或授权码；请确认使用的是授权码而不是登录密码。" },
+  imap_provider_unreachable: { tone: "error", text: "无法连接服务商；本次没有保存任何配置。" },
+  imap_provider_tls_required: { tone: "error", text: "服务商没有提供 STARTTLS；出于安全原因不会以明文发送凭据。" },
+  imap_credential_vault_unavailable: { tone: "error", text: "当前运行环境没有配置凭据加密密钥。" },
+  imap_address_already_linked: { tone: "error", text: "该地址已被其他身份占用，或已存在非 IMAP/SMTP 的同名邮箱。" },
+  imap_link_failed: { tone: "error", text: "连接没有完成；没有保存任何配置。" },
 };
 function mailboxNotice(value: string | null): MailboxNotice | null {
   return value && value in MAILBOX_NOTICE_MESSAGES ? value as MailboxNotice : null;
@@ -1099,7 +1180,9 @@ type MailboxSyncState = { label: string; tone: "ok" | "warn" | "bad" | "muted"; 
  * a backfill that has not handed over to the cursor stays visibly partial.
  */
 function mailboxSyncState(mailbox: WebMailbox): MailboxSyncState | null {
-  if (mailbox.kind !== "third_party" || mailbox.provider !== "gmail") return null;
+  // Gmail and IMAP/SMTP share the same cursor row; Microsoft is not linked yet.
+  if (mailbox.kind !== "third_party") return null;
+  if (mailbox.provider !== "gmail" && mailbox.provider !== "imap_smtp") return null;
   if (!mailbox.sync) {
     return { label: "尚未同步", tone: "muted", hint: "还没有可用的同步记录。" };
   }
@@ -1136,15 +1219,19 @@ function mailboxSyncState(mailbox: WebMailbox): MailboxSyncState | null {
 function renderMailbox(mailbox: WebMailbox, env: WhoYouEnv): string {
   const availability = AVAILABILITY_LABELS[mailbox.availability];
   const isGmail = mailbox.kind === "third_party" && mailbox.provider === "gmail";
+  const isImap = mailbox.kind === "third_party" && mailbox.provider === "imap_smtp";
   const canLink = gmailWebReady(env);
   const canUnlink = Boolean(resolveCredentialKeys(env));
   const syncState = mailboxSyncState(mailbox);
-  const actions = isGmail ? `<div class="mailbox-actions">
-${canLink ? `<form method="post" action="/account/mailboxes/gmail/link">
+  const actions = isGmail ? `<div class="mailbox-actions">${canLink ? `<form method="post" action="/account/mailboxes/gmail/link">
 <button class="button secondary" type="submit">${mailbox.credentialStatus === "reauth_required" ? "重新授权 Gmail" : "更新 Gmail 授权"}</button></form>` : ""}
 ${canUnlink ? `<form method="post" action="/account/mailboxes/unlink">
 <input type="hidden" name="mailboxId" value="${escapeText(mailbox.mailboxId)}">
 <button class="button secondary" type="submit">解绑 Gmail</button></form>` : ""}
+</div>` : isImap && canUnlink ? `<div class="mailbox-actions">
+<form method="post" action="/account/mailboxes/unlink">
+<input type="hidden" name="mailboxId" value="${escapeText(mailbox.mailboxId)}">
+<button class="button secondary" type="submit">解绑 IMAP/SMTP</button></form>
 </div>` : "";
   return `<li class="mailbox">
 <p class="address"><strong>${escapeText(mailbox.address)}</strong></p>
@@ -1172,12 +1259,40 @@ function mailboxFailureMessage(error: MailboxListError): string {
   }
 }
 
+function renderImapPresetForm(preset: ImapPreset | null): string {
+  // No client script is allowed by the CSP, so preset selection is a plain
+  // link that re-renders this form with the chosen endpoints pre-filled.
+  const chips = listImapPresets().map((entry) => {
+    const active = (preset?.key ?? "") === entry.key;
+    return `<a class="preset${active ? " active" : ""}" href="/account/mailboxes?preset=${encodeURIComponent(entry.key)}">${escapeText(entry.label)}</a>`;
+  }).join("");
+  const chosen = preset ?? CUSTOM_PRESET_ENTRY;
+  const loginHint = chosen.loginShape === "local_part"
+    ? "该服务商的登录名是 @ 前面的部分（例如手机号），不是完整邮箱地址。"
+    : "登录名与邮箱地址相同。";
+  return `<div class="imap-presets">${chips}</div>
+<p class="hint">${escapeText(chosen.hint)}</p>
+<form method="post" action="/account/mailboxes/imap/link" id="imap-form" class="imap-form">
+<input type="hidden" name="preset" value="${escapeText(chosen.key)}">
+<label>邮箱地址<input type="email" name="address" required maxlength="320" autocomplete="username"></label>
+<label>登录名<input type="text" name="username" required maxlength="320" value="" autocomplete="off"></label>
+<label>IMAP 服务器<input type="text" name="imapHost" required maxlength="253" value="${escapeText(chosen.imapHost)}"></label>
+<label>IMAP 端口<input type="number" name="imapPort" required min="1" max="65535" value="${chosen.imapPort}"></label>
+<label>SMTP 服务器<input type="text" name="smtpHost" required maxlength="253" value="${escapeText(chosen.smtpHost)}"></label>
+<label>SMTP 端口<input type="number" name="smtpPort" required min="1" max="65535" value="${chosen.smtpPort}"></label>
+<label>授权码<input type="password" name="appPassword" required maxlength="4096" autocomplete="new-password"></label>
+<p class="hint">请填写服务商提供的<strong>授权码</strong>，不是邮箱登录密码。${escapeText(loginHint)}</p>
+<button type="submit">连接 IMAP/SMTP 邮箱</button>
+</form>`;
+}
+
 function renderMailboxesPage(
   outcome: MailboxListOutcome,
   env: WhoYouEnv,
   notice: MailboxNotice | null,
   counts: SyncCounts | null,
   loginHref: string,
+  preset: ImapPreset | null = null,
 ): string {
   const noticeContent = notice ? MAILBOX_NOTICE_MESSAGES[notice] : null;
   const syncDetail = notice === "gmail_sync_completed" && counts
@@ -1197,6 +1312,7 @@ function renderMailboxesPage(
 <div class="inline-actions"><a href="/account/mailboxes">重试</a>
 <a href="${escapeText(loginHref)}">重新登录</a></div></div>`;
   const gmailReady = gmailWebReady(env);
+  const imapReady = imapWebReady(env);
   return `<h1>邮箱</h1>
 <p class="lead">查看当前账号在狐邮登记的邮箱与连接状态。</p>
 ${banner}
@@ -1212,8 +1328,9 @@ ${mailboxSection}
 ${gmailReady ? '<form method="post" action="/account/mailboxes/gmail/link"><button type="submit">连接 Gmail</button></form>' : ""}</li>
 <li><strong>Microsoft</strong> <span class="pill muted">尚未开放</span>
 <p class="hint">暂不支持连接 Microsoft 邮箱。</p></li>
-<li><strong>IMAP/SMTP</strong> <span class="pill muted">尚未开放</span>
-<p class="hint">暂不支持自定义邮箱服务器。</p></li>
+<li><strong>IMAP/SMTP</strong> ${imapReady ? '<span class="pill ok">可接入</span>' : '<span class="pill muted">尚未配置</span>'}
+<p class="hint">使用服务商提供的 IMAP/SMTP 主机与授权码，可接入 163、126、QQ、139、189 及其他标准邮箱。</p>
+${imapReady ? renderImapPresetForm(preset) : '<p class="hint">当前运行环境缺少凭据加密密钥或邮件存储，暂时无法连接自填邮箱。</p>'}</li>
 </ul>
 </section>
 <p class="footnote">“本地配置就绪”只说明狐邮运行环境已准备好必要依赖，不代表邮箱连接成功或可以收发邮件。
@@ -1227,7 +1344,7 @@ async function handleWebRequestInternal(request: Request, env: WhoYouEnv): Promi
     "/", "/privacy", "/terms", "/auth/start", "/auth/callback", "/auth/logout",
     "/auth/owner/login", "/account",
     "/account/mailboxes", "/account/mailboxes/gmail/link", "/account/mailboxes/unlink",
-    "/account/mailboxes/sync", APPLICATIONS_PATH, APPLICATION_INSTANCE_PATH, APPLICATIONS_PASSWORD_PATH,
+    "/account/mailboxes/sync", "/account/mailboxes/imap/link", APPLICATIONS_PATH, APPLICATION_INSTANCE_PATH, APPLICATIONS_PASSWORD_PATH,
     APPLICATIONS_SECRET_VIEW_PATH, APPLICATIONS_SECRET_ROTATE_PATH,
     "/api/whoami", "/api/mailboxes",
   ];
@@ -1444,6 +1561,7 @@ async function handleWebRequestInternal(request: Request, env: WhoYouEnv): Promi
     || path === APPLICATIONS_SECRET_VIEW_PATH
     || path === APPLICATIONS_SECRET_ROTATE_PATH;
   const mutation = path === "/account/mailboxes/gmail/link"
+    || path === "/account/mailboxes/imap/link"
     || path === "/account/mailboxes/unlink"
     || path === "/account/mailboxes/sync"
     || applicationsMutation;
@@ -1503,7 +1621,7 @@ async function handleWebRequestInternal(request: Request, env: WhoYouEnv): Promi
     if (!/^[A-Za-z0-9._:-]{1,80}$/.test(mailboxId)) {
       return respondError(400, "invalid_mailbox_id");
     }
-    const unlinked = await unlinkWebGmail(env, principal, mailboxId);
+    const unlinked = await unlinkWebMailbox(env, principal, mailboxId);
     return redirect(`/account/mailboxes?notice=${unlinked.ok ? "gmail_unlinked" : unlinked.code === "sync_in_progress" ? "gmail_unlink_busy" : "gmail_unlink_failed"}`);
   }
 
@@ -1526,13 +1644,52 @@ async function handleWebRequestInternal(request: Request, env: WhoYouEnv): Promi
     return redirect(syncRedirectLocation(synced));
   }
 
+  if (path === "/account/mailboxes/imap/link") {
+    const form = await readForm(request, [
+      "preset", "address", "username", "imapHost", "imapPort",
+      "smtpHost", "smtpPort", "appPassword",
+    ], 16_384);
+    if (!form) return respondError(400, "invalid_request");
+    const preset = resolveImapPreset(form.get("preset")) ?? CUSTOM_PRESET_ENTRY;
+    // An empty login name means "same as the address"; 189 users type the
+    // local part explicitly, which the identity matcher accepts.
+    const address = (form.get("address") ?? "").trim();
+    const username = (form.get("username") ?? "").trim() || address;
+    const imapPort = Number.parseInt(form.get("imapPort") ?? "", 10);
+    const smtpPort = Number.parseInt(form.get("smtpPort") ?? "", 10);
+    const appPassword = form.get("appPassword") ?? "";
+    if (!address || !/^\d{1,5}$/.test(form.get("imapPort") ?? "")
+        || !/^\d{1,5}$/.test(form.get("smtpPort") ?? "")) {
+      return redirect("/account/mailboxes?notice=imap_link_failed");
+    }
+    const linked = await linkWebImap(env, principal, {
+      address,
+      username,
+      imapHost: (form.get("imapHost") ?? "").trim(),
+      imapPort,
+      smtpHost: (form.get("smtpHost") ?? "").trim(),
+      smtpPort,
+      appPassword,
+    });
+    if (linked.ok) return redirect(`/account/mailboxes?notice=imap_linked&preset=${encodeURIComponent(preset.key)}`);
+    const mapped = linked.code === "provider_not_configured"
+        || linked.code === "credential_vault_unavailable"
+        || linked.code === "mail_storage_not_configured"
+        || linked.code === "authentication_link_unavailable"
+      ? "imap_unavailable"
+      : (`imap_${linked.code}` as MailboxNotice);
+    const notice = mailboxNotice(mapped) ? mapped : "imap_link_failed";
+    return redirect(`/account/mailboxes?notice=${notice}&preset=${encodeURIComponent(preset.key)}`);
+  }
+
   if (path === "/account/mailboxes") {
     const outcome = await fetchMailboxList(env, principal);
     const notice = mailboxNotice(u.searchParams.get("notice"));
     const counts = notice === "gmail_sync_completed" ? syncCountsFromQuery(u) : null;
+    const preset = resolveImapPreset(u.searchParams.get("preset"));
     const loginHref = principal.kind === "owner"
       ? "/" : "/auth/start?returnTo=%2Faccount%2Fmailboxes";
-    return page(renderMailboxesPage(outcome, env, notice, counts, loginHref), headers(),
+    return page(renderMailboxesPage(outcome, env, notice, counts, loginHref, preset), headers(),
       outcome.ok ? 200 : outcome.error === "mailboxes_unavailable" ? 503 : 502,
       { shell: "app", active: "mailboxes", isOwner: principal.kind === "owner",
         sessionVerified: outcome.ok || outcome.error !== "authentication_link_unavailable" });

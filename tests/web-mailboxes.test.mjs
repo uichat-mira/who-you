@@ -530,7 +530,10 @@ test("the mailbox page renders the signed-in account's real list with explicit s
 		assert.match(body, /解绑 Gmail/);
 		assert.match(body, /Gmail<\/strong> <span class="pill ok">可接入<\/span>/);
 		assert.match(body, /Microsoft<\/strong> <span class="pill muted">尚未开放<\/span>/);
-		assert.match(body, /IMAP\/SMTP<\/strong> <span class="pill muted">尚未开放<\/span>/);
+		// OPS-060: the self-filled form is now offered when the vault is ready.
+		assert.match(body, /IMAP\/SMTP<\/strong> <span class="pill ok">可接入<\/span>/);
+		assert.match(body, /action="\/account\/mailboxes\/imap\/link"/);
+		assert.doesNotMatch(body, /IMAP\/SMTP<\/strong> <span class="pill muted">尚未开放<\/span>/);
 	} finally {
 		await mf.dispose();
 	}
@@ -964,6 +967,189 @@ test("Web Gmail mutations fail closed on CSRF/auth and provider denial", async (
 		assert.deepEqual(await rawCallback.json(), { error: "provider_reauth_required" });
 	} finally {
 		await mf.dispose();
+	}
+});
+
+test("the IMAP/SMTP form pre-fills Chinese provider presets without any script", async () => {
+	const mf = createWorker();
+	try {
+		const db = await mf.getD1Database("DB");
+		await db.batch(MIGRATIONS.map((statement) => db.prepare(statement)));
+		const cookie = await login(mf, "code-empty");
+		const page = async (path) =>
+			(await mf.dispatchFetch(ORIGIN + path, { headers: { cookie } })).text();
+
+		const plain = await page("/account/mailboxes");
+		assert.doesNotMatch(plain, /<script/i);
+		for (const key of ["163", "126", "qq", "139", "189", "custom"]) {
+			assert.match(plain, new RegExp(`href="/account/mailboxes\\?preset=${key}"`));
+		}
+		// The form posts the password to a same-origin URL and never uses a GET field.
+		assert.match(plain, /action="\/account\/mailboxes\/imap\/link"/);
+		assert.match(plain, /name="appPassword" required maxlength="4096" autocomplete="new-password"/);
+
+		const netease = await page("/account/mailboxes?preset=163");
+		assert.match(netease, /class="preset active" href="\/account\/mailboxes\?preset=163"/);
+		assert.match(netease, /name="preset" value="163"/);
+		assert.match(netease, /value="imap\.163\.com"/);
+		assert.match(netease, /value="smtp\.163\.com"/);
+		assert.match(netease, /value="993"/);
+		assert.match(netease, /value="465"/);
+		assert.match(netease, /授权码/);
+
+		const telecom = await page("/account/mailboxes?preset=189");
+		assert.match(telecom, /value="imap\.189\.cn"/);
+		assert.match(telecom, /登录名是 @ 前面的部分/);
+
+		// An unknown key falls back to the generic form instead of guessing a host.
+		const unknown = await page("/account/mailboxes?preset=nope");
+		assert.match(unknown, /name="preset" value="custom"/);
+		assert.doesNotMatch(unknown, /value="imap\.163\.com"/);
+		assert.doesNotMatch(unknown, /class="preset active"/);
+	} finally {
+		await mf.dispose();
+	}
+});
+
+test("the IMAP/SMTP form rejects unsafe targets before any socket and never echoes secrets", async () => {
+	const mf = createWorker();
+	try {
+		const db = await mf.getD1Database("DB");
+		await db.batch(MIGRATIONS.map((statement) => db.prepare(statement)));
+		const cookie = await login(mf, "code-empty");
+		const form = {
+			preset: "163",
+			address: "person@163.com",
+			username: "person@163.com",
+			imapHost: "imap.163.com",
+			imapPort: "993",
+			smtpHost: "smtp.163.com",
+			smtpPort: "465",
+			appPassword: "synthetic-app-password-value",
+		};
+		const post = (body, headers = {}) => mf.dispatchFetch(ORIGIN + "/account/mailboxes/imap/link", {
+			method: "POST",
+			redirect: "manual",
+			headers: { cookie, origin: ORIGIN, "content-type": "application/x-www-form-urlencoded", ...headers },
+			body: new URLSearchParams(body).toString(),
+		});
+
+		// Every rejection below is decided before a socket is opened, so no
+		// provider endpoint is contacted by this test.
+		const loopback = await post({ ...form, imapHost: "127.0.0.1" });
+		assert.equal(loopback.status, 303);
+		assert.equal(loopback.headers.get("location"), "/account/mailboxes?notice=imap_invalid_target_host&preset=163");
+
+		const badPort = await post({ ...form, smtpPort: "25" });
+		assert.equal(badPort.headers.get("location"), "/account/mailboxes?notice=imap_invalid_target_port&preset=163");
+
+		const mismatch = await post({ ...form, username: "someone@126.com" });
+		assert.equal(mismatch.headers.get("location"), "/account/mailboxes?notice=imap_provider_identity_mismatch&preset=163");
+
+		// 189 logs in with the local part; the shared matcher accepts it.
+		const localPartForm = { ...form, username: "13800000000", address: "13800000000@189.cn" };
+		const localPartLoopback = await post({ ...localPartForm, imapHost: "localhost" });
+		assert.equal(localPartLoopback.headers.get("location"),
+			"/account/mailboxes?notice=imap_invalid_target_host&preset=163");
+
+		const noticed = await (await mf.dispatchFetch(
+			ORIGIN + "/account/mailboxes?notice=imap_provider_auth_failed&preset=163",
+			{ headers: { cookie } },
+		)).text();
+		assert.match(noticed, /服务商拒绝了登录名或授权码/);
+		assert.doesNotMatch(noticed, /synthetic-app-password-value/);
+
+		// Shape problems are answered without touching the mailbox service.
+		assert.equal((await post({ ...form, imapPort: "99x" })).status, 303);
+		assert.equal(
+			(await post({ ...form, extra: "1" })).status,
+			400,
+		);
+		assert.equal(
+			(await mf.dispatchFetch(ORIGIN + "/account/mailboxes/imap/link", {
+				method: "POST",
+				headers: { cookie, origin: ORIGIN },
+				body: new URLSearchParams(form).toString(),
+			})).status,
+			400,
+		);
+	} finally {
+		await mf.dispose();
+	}
+});
+
+test("Web IMAP/SMTP mutations fail closed on CSRF/anonymous and when the vault is missing", async () => {
+	const mf = createWorker();
+	try {
+		const db = await mf.getD1Database("DB");
+		await db.batch(MIGRATIONS.map((statement) => db.prepare(statement)));
+		const cookie = await login(mf, "code-empty");
+		const body = new URLSearchParams({
+			preset: "qq", address: "person@qq.com", username: "person@qq.com",
+			imapHost: "imap.qq.com", imapPort: "993", smtpHost: "smtp.qq.com",
+			smtpPort: "465", appPassword: "synthetic-app-password-value",
+		}).toString();
+
+		for (const origin of [undefined, "null", "https://evil.invalid"]) {
+			const rejected = await mf.dispatchFetch(ORIGIN + "/account/mailboxes/imap/link", {
+				method: "POST",
+				headers: origin === undefined
+					? { cookie, "content-type": "application/x-www-form-urlencoded" }
+					: { cookie, origin, "content-type": "application/x-www-form-urlencoded" },
+				body,
+			});
+			assert.equal(rejected.status, 403);
+			assert.equal((await rejected.json()).error, "origin_not_allowed");
+		}
+
+		const suppliedBearer = await mf.dispatchFetch(ORIGIN + "/account/mailboxes/imap/link", {
+			method: "POST",
+			headers: {
+				cookie, origin: ORIGIN, authorization: "Bearer browser-supplied",
+				"content-type": "application/x-www-form-urlencoded",
+			},
+			body,
+		});
+		assert.equal(suppliedBearer.status, 400);
+
+		const anonymous = await mf.dispatchFetch(ORIGIN + "/account/mailboxes/imap/link", {
+			method: "POST",
+			redirect: "manual",
+			headers: { origin: ORIGIN, "content-type": "application/x-www-form-urlencoded" },
+			body,
+		});
+		assert.equal(anonymous.status, 303);
+		assert.equal(anonymous.headers.get("location"),
+			"/?reason=sign_in_required&returnTo=%2Faccount%2Fmailboxes");
+	} finally {
+		await mf.dispose();
+	}
+
+	const vaultless = createWorker({ mailConfigured: false });
+	try {
+		const db = await vaultless.getD1Database("DB");
+		await db.batch(MIGRATIONS.map((statement) => db.prepare(statement)));
+		const cookie = await login(vaultless, "code-empty");
+		const html = await (await vaultless.dispatchFetch(
+			ORIGIN + "/account/mailboxes", { headers: { cookie } },
+		)).text();
+		assert.match(html, /IMAP\/SMTP<\/strong> <span class="pill muted">尚未配置<\/span>/);
+		assert.doesNotMatch(html, /action="\/account\/mailboxes\/imap\/link"/);
+
+		const attempted = await vaultless.dispatchFetch(ORIGIN + "/account/mailboxes/imap/link", {
+			method: "POST",
+			redirect: "manual",
+			headers: { cookie, origin: ORIGIN, "content-type": "application/x-www-form-urlencoded" },
+			body: new URLSearchParams({
+				preset: "163", address: "person@163.com", username: "person@163.com",
+				imapHost: "imap.163.com", imapPort: "993", smtpHost: "smtp.163.com",
+				smtpPort: "465", appPassword: "synthetic-app-password-value",
+			}).toString(),
+		});
+		assert.equal(attempted.status, 303);
+		assert.equal(attempted.headers.get("location"), "/account/mailboxes?notice=imap_unavailable&preset=163");
+	} finally {
+		await vaultless.dispose();
 	}
 });
 
