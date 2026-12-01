@@ -595,7 +595,7 @@ function createFakeTransport(input: {
 }
 
 export default {
-	async fetch(request: Request, env: TestEnv): Promise<Response> {
+	async fetch(request: Request, env: TestEnv, ctx: ExecutionContext): Promise<Response> {
 		const path = new URL(request.url).pathname;
 
 		if (path === "/__sent") {
@@ -961,7 +961,7 @@ export default {
 		if (path === DELIVERY_WEBHOOK_PATH) {
 			// The production handler is self-contained: it needs only the HMAC
 			// secret and the real D1 binding, so the fixture entry can delegate.
-			return worker.fetch(request, env);
+			return worker.fetch(request, env, ctx);
 		}
 
 		if (path === MAIL_DOWNLOAD_PATH) {

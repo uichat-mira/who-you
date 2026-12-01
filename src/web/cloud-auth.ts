@@ -1,3 +1,4 @@
+import { OAuthCallbackRepository, callbackDigest, type CallbackResult } from "./oauth-callbacks";
 import { errorIllustration } from "./error-illustrations";
 import { webIcon } from "./icons";
 import { webStylesCss } from "./web-styles";
@@ -54,7 +55,7 @@ const APPLICATIONS_SECRET_VIEW_PATH = "/account/applications/secret/view";
 const APPLICATIONS_SECRET_ROTATE_PATH = "/account/applications/secret/rotate";
 type ProtectedPage = "/account" | "/account/mailboxes" | typeof APPLICATIONS_PATH | typeof APPLICATION_INSTANCE_PATH;
 type Flow = { state: string; verifier: string; appId: string; at: number; returnTo?: ProtectedPage };
-type Session = { accessToken: string; expiresAt: string; subject: string; audience: string; appId: string; issuer: "mira:cloud-auth" };
+type Session = { accessToken: string; expiresAt: string; subject: string; audience: string; appId: string; issuer: "mira:cloud-auth"; callbackReceipt?: string };
 type OwnerPrincipal = {
   kind: "owner";
   accountId: string;
@@ -326,7 +327,11 @@ function acceptsHtml(request: Request): boolean {
 type ErrorContent = { title: string; detail: string; action?: string; href?: string; secondary?: string; secondaryHref?: string };
 function errorContent(status: number, code: string): ErrorContent {
   if (code === "logout_unconfirmed") return { title: "退出尚未确认", detail: "本机登录凭据已清除，但未能确认远端会话已结束。你可以返回首页，或在 Mira ID 检查授权状态。" };
-  if (code === "cloud_auth_code_rejected" || code === "login_incomplete") return { title: "登录没有完成", detail: "登录已过期、被取消或验证失败。请重新登录。", action: "重新登录", href: "/" };
+  if (code === "oauth_callback_pending") return { title: "登录正在确认", detail: "狐邮正在确认这次登录的结果。请返回首页查看账户，或稍后重新登录。", action: "返回首页", href: "/" };
+  if (code === "cloud_auth_unavailable") return { title: "暂时无法完成登录", detail: "狐邮无法确认 Mira ID 的会话兑换结果，请重新登录。", action: "重新登录", href: "/" };
+  if (code === "cloud_auth_code_rejected") return { title: "登录没有完成", detail: "Mira ID 未接受此次授权码兑换。授权码可能已过期、失效或已使用，请重新登录。", action: "重新登录", href: "/" };
+  if (code === "cloud_auth_invalid_session") return { title: "登录没有完成", detail: "无法确认 Mira ID 返回的应用会话有效，请重新登录。", action: "重新登录", href: "/" };
+  if (code === "login_incomplete") return { title: "登录没有完成", detail: "登录已过期、被取消或验证失败。请重新登录。", action: "重新登录", href: "/" };
   if (code === "invalid_state" || code === "provider_reauth_required") return { title: "邮箱连接没有完成", detail: "授权请求可能已过期或被取消。请返回邮箱管理，重新发起连接。", action: "返回邮箱管理", href: "/account/mailboxes" };
   if (code === "authentication_link_unavailable") return { title: "暂时无法获取账户", detail: "服务暂时不可用，或当前登录需要重新验证。请重试；如授权已失效，可重新登录。", action: "重新登录", href: "/auth/start?returnTo=%2Faccount", secondary: "重试", secondaryHref: "/account" };
   if (status === 404) return { title: "这封信走错了路。", detail: "你要找的页面不存在，或已经移动。返回狐邮首页，重新出发。" };
@@ -1340,7 +1345,7 @@ ${imapReady ? renderImapPresetForm(preset) : '<p class="hint">当前运行环境
 }
 
 /** Isolated browser login/BFF. The existing /mcp bearer gate is unchanged. */
-async function handleWebRequestInternal(request: Request, env: WhoYouEnv): Promise<Response | null> {
+async function handleWebRequestInternal(request: Request, env: WhoYouEnv, ctx?: ExecutionContext): Promise<Response | null> {
   const u = new URL(request.url), path = u.pathname;
   const webPaths = [
     "/", "/privacy", "/terms", "/auth/start", "/auth/callback", "/auth/logout",
@@ -1510,31 +1515,94 @@ async function handleWebRequestInternal(request: Request, env: WhoYouEnv): Promi
 
   if (path === "/auth/callback") {
     if (request.method !== "GET") return respondError(405, "method_not_allowed");
+    const state = u.searchParams.get("state"), code = u.searchParams.get("code");
     const flow = await unseal(key, getCookie(request, STATE_COOKIE));
-    const h = headers(); addCookie(h, STATE_COOKIE, "", 0);
-    if (!isFlow(flow) || flow.appId !== instance.appId || flow.state !== u.searchParams.get("state")
-      || u.searchParams.has("error") || !u.searchParams.get("code"))
+    const h = headers();
+    if (!state || !/^[\w-]{43}$/.test(state) || !code || code.length > 512 || u.searchParams.has("error")) {
+      if (isFlow(flow) && flow.appId === instance.appId && flow.state === state)
+        addCookie(h, STATE_COOKIE, "", 0);
       return errorPage(200, "login_incomplete", h);
+    }
+    const receipt = await callbackDigest("receipt", instance.appId, state, code);
+    if (!isFlow(flow) || flow.appId !== instance.appId || flow.state !== state) {
+      // A completed callback has already cleared its flow cookie. Only the
+      // session that carries this exact receipt can recover the duplicate.
+      // Never treat an unrelated existing login as success for a new callback.
+      const prior = await unseal(key, getCookie(request, SESSION_COOKIE));
+      if (isSession(prior) && prior.callbackReceipt === receipt && await validateSession(env, prior))
+        return redirect("/account", h);
+      return errorPage(200, "login_incomplete", h);
+    }
+    if (!env.DB) return respondError(503, "cloud_auth_unavailable", h);
+    const repository = new OAuthCallbackRepository(env.DB);
+    const transaction = await callbackDigest("transaction", instance.appId, state, flow.verifier);
     try {
-      const r = await fetch(new URL("/v1/oauth/token", base), {
-        method: "POST", headers: { "content-type": "application/x-www-form-urlencoded" }, redirect: "manual", signal: AbortSignal.timeout(5000),
-        body: new URLSearchParams({
-          grant_type: "authorization_code", client_id: instance.clientId,
-          code: u.searchParams.get("code")!, redirect_uri: instance.callback,
-          code_verifier: flow.verifier,
-        }).toString(),
-      });
-      if (!r.ok) return respondError(401, "cloud_auth_code_rejected", h);
-      const value = await r.json() as Record<string, unknown>;
-      const issued = { accessToken: value.access_token, expiresAt: value.expiresAt, subject: value.subject,
-        audience: value.audience, appId: value.appId, issuer: value.issuer };
-      if (Object.keys(value).some(k => !["access_token","token_type","expires_in","expiresAt","issuer","subject","audience","appId"].includes(k)) ||
-          value.token_type !== "Bearer" || typeof value.expires_in !== "number" ||
-          !Number.isInteger(value.expires_in) || value.expires_in <= 0 || value.expires_in > 3600 ||
-          !isSession(issued) || Date.parse(issued.expiresAt) > Date.now() + 3600_000 ||
-          !await validateSession(env, issued)) return respondError(502, "cloud_auth_invalid_session", h);
+      const processCallback = async (): Promise<{ owns: boolean; outcome: CallbackResult | null }> => {
+        await repository.sweep();
+        const owns = await repository.claim(transaction, receipt, Math.max(flow.at + 300_000, Date.now() + 30_000));
+        let outcome: CallbackResult | null;
+        if (owns) {
+          // Store only the sealed session, or a fixed safe error. The code and
+          // verifier are never persisted. A duplicate cannot mint another token.
+          outcome = await (async (): Promise<CallbackResult> => {
+            try {
+              const r = await fetch(new URL("/v1/oauth/token", base), {
+                method: "POST", headers: { "content-type": "application/x-www-form-urlencoded" }, redirect: "manual", signal: AbortSignal.timeout(5000),
+                body: new URLSearchParams({
+                  grant_type: "authorization_code", client_id: instance.clientId,
+                  code, redirect_uri: instance.callback, code_verifier: flow.verifier,
+                }).toString(),
+              });
+              if (!r.ok) {
+                // Diagnostics are restricted to a fixed protocol code and status.
+                const error = await r.json().catch(() => null) as { error?: { code?: string } } | null;
+                const known = ["OAUTH_INVALID_GRANT", "OAUTH_INVALID_REQUEST", "OAUTH_UNAUTHORIZED_CLIENT", "OAUTH_REAUTH_REQUIRED", "OAUTH_INTERNAL_ERROR"];
+                const reason = error?.error?.code;
+                console.warn(JSON.stringify({event:"mira_oauth_exchange_rejected", status:r.status,
+                  reason: reason && known.includes(reason) ? reason : "unknown"}));
+                if (r.status === 400 || r.status === 401 || r.status === 403)
+                  return { status: 401, result: "cloud_auth_code_rejected" };
+                return { status: 502, result: "cloud_auth_unavailable" };
+              }
+              const value = await r.json() as Record<string, unknown>;
+              const issued = { accessToken: value.access_token, expiresAt: value.expiresAt, subject: value.subject,
+                audience: value.audience, appId: value.appId, issuer: value.issuer, callbackReceipt: receipt };
+              if (Object.keys(value).some(k => !["access_token","token_type","expires_in","expiresAt","issuer","subject","audience","appId"].includes(k)) ||
+                  value.token_type !== "Bearer" || typeof value.expires_in !== "number" ||
+                  !Number.isInteger(value.expires_in) || value.expires_in <= 0 || value.expires_in > 3600 ||
+                  !isSession(issued) || Date.parse(issued.expiresAt) > Date.now() + 3600_000 ||
+                  !await validateSession(env, issued))
+                return { status: 502, result: "cloud_auth_invalid_session" };
+              return { status: 200, result: await seal(key, issued) };
+            } catch { return { status: 502, result: "cloud_auth_unavailable" }; }
+          })();
+          await repository.finish(transaction, outcome);
+        } else {
+          outcome = await repository.wait(transaction, receipt);
+        }
+        return { owns, outcome };
+      };
+      const processing = processCallback();
+      // A second navigation can cancel the first HTTP connection after the
+      // code has been consumed. Keep the durable result commit alive.
+      ctx?.waitUntil(processing.then(() => undefined, () => {
+        console.warn("mira_oauth_callback_commit_failed");
+      }));
+      const { owns, outcome } = await processing;
+      if (!outcome) return respondError(503, "oauth_callback_pending", h);
+      if (outcome.status === 409) return errorPage(200, "login_incomplete", h);
+      if (outcome.status !== 200) {
+        addCookie(h, STATE_COOKIE, "", 0);
+        return respondError(outcome.status, outcome.result, h);
+      }
+      const issued = await unseal(key, outcome.result);
+      if (!isSession(issued) || issued.callbackReceipt !== receipt ||
+          (!owns && !await validateSession(env, issued)))
+        return respondError(502, "cloud_auth_invalid_session", h);
       const age = Math.min(3600, Math.floor((Date.parse(issued.expiresAt) - Date.now()) / 1000));
-      addCookie(h, SESSION_COOKIE, await seal(key, issued), age);
+      if (age <= 0) return respondError(502, "cloud_auth_invalid_session", h);
+      addCookie(h, STATE_COOKIE, "", 0);
+      addCookie(h, SESSION_COOKIE, outcome.result, age);
       // One browser acts as one principal; local caches of the other identity go away.
       addCookie(h, OWNER_SESSION_COOKIE, "", 0);
       return redirect(flow.returnTo === APPLICATIONS_PATH ? "/account" : flow.returnTo ?? "/account", h);
@@ -1830,9 +1898,9 @@ async function handleWebRequestInternal(request: Request, env: WhoYouEnv): Promi
 }
 
 /** Preserve fail-closed behavior; only a document gets a branded unexpected-error response. */
-export async function handleWebRequest(request: Request, env: WhoYouEnv): Promise<Response | null> {
+export async function handleWebRequest(request: Request, env: WhoYouEnv, ctx?: ExecutionContext): Promise<Response | null> {
   try {
-    return await handleWebRequestInternal(request, env);
+    return await handleWebRequestInternal(request, env, ctx);
   } catch (error) {
     const url = new URL(request.url);
     const resource = resolveInstanceResource(env);
