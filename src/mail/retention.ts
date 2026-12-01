@@ -1,3 +1,4 @@
+import type { LinkThrottleRepository } from "./link-throttle";
 import { positiveInt } from "./limits";
 import type { MailRepository } from "./store";
 
@@ -45,6 +46,8 @@ export type SweepResult = {
 	deletedDeliveryEvents: number;
 	/** Relay nonces only need to outlive the accepted timestamp skew. */
 	deletedWebhookNonces: number;
+	/** Expired IMAP/SMTP link-attempt windows (OPS-062). */
+	deletedLinkAttemptWindows: number;
 };
 
 /** Deletes time-bounded evidence older than the policy window. Safe to re-run. */
@@ -52,6 +55,7 @@ export async function runRetentionSweep(
 	repository: MailRepository,
 	policy: RetentionPolicy,
 	now: number,
+	throttle: LinkThrottleRepository | null = null,
 ): Promise<SweepResult> {
 	const auditCutoff = now - policy.auditDays * DAY_MS;
 	const bounceCutoff = now - policy.bounceDays * DAY_MS;
@@ -60,5 +64,8 @@ export async function runRetentionSweep(
 		deletedAuditEntries: await repository.deleteAuditBefore(auditCutoff),
 		deletedDeliveryEvents: await repository.deleteDeliveryEventsBefore(bounceCutoff),
 		deletedWebhookNonces: await repository.deleteWebhookNoncesBefore(nonceCutoff),
+		// Throttle rows carry no content, only a counter and a window; sweeping
+		// them keeps the table tiny without weakening any active limit.
+		deletedLinkAttemptWindows: throttle ? await throttle.sweep(now) : 0,
 	};
 }

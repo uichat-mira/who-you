@@ -62,6 +62,7 @@ const IMAP_LINK_MESSAGES: Record<ImapLinkFailureCode, string> = {
 	provider_tls_required: "The provider did not offer STARTTLS; plaintext submission is refused.",
 	credential_vault_unavailable: "The credential vault is not configured on this deployment.",
 	address_already_linked: "This address is already linked to another identity.",
+	link_rate_limited: "Too many link attempts for this account or provider host; wait before trying again.",
 	link_failed: "The identity could not be linked; nothing was stored.",
 };
 
@@ -301,6 +302,7 @@ export function registerIdentityTools(
 						syncStates: services.syncStates,
 						limits: services.limits,
 						remoteTargets: services.remoteTargets,
+						throttle: services.linkThrottle,
 						transport: services.transport,
 						now: Date.now(),
 					},

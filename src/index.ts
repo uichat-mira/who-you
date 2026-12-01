@@ -1,3 +1,4 @@
+import { OAuthCallbackRepository } from "./web/oauth-callbacks";
 import { handleInboundEmail } from "./mail/inbound";
 import { createMailServices, type WhoYouEnv } from "./mail/config";
 import { runDeliverabilityReport } from "./mail/deliverability";
@@ -19,11 +20,11 @@ import { handleApplicationRequest } from "./application/instance";
 const notFound = (): Response => Response.json({ error: "not_found" }, { status: 404 });
 
 export default {
-	async fetch(request: Request, env: WhoYouEnv): Promise<Response> {
+	async fetch(request: Request, env: WhoYouEnv, ctx: ExecutionContext): Promise<Response> {
 		const path = new URL(request.url).pathname;
 		const applicationResponse = await handleApplicationRequest(request, env);
 		if (applicationResponse) return applicationResponse;
-		const webResponse = await handleWebRequest(request, env);
+		const webResponse = await handleWebRequest(request, env, ctx);
 		if (webResponse) return webResponse;
 		// The relay callback is machine-to-machine only: it authenticates with an
 		// independent HMAC secret and never with an agent's MCP credential.
@@ -75,6 +76,11 @@ export default {
 	 */
 	async scheduled(controller: ScheduledController, env: WhoYouEnv): Promise<void> {
 		if (controller.cron === MAIL_SYNC_CRON) {
+			if (env.DB) {
+				try { await new OAuthCallbackRepository(env.DB).sweep(); }
+				catch { console.warn(JSON.stringify({event: "mira_oauth_callback_sweep_failed"})); }
+			}
+
 			await runScheduledSync(env);
 			return;
 		}
@@ -92,6 +98,7 @@ export default {
 			services.services.repository,
 			services.services.retention,
 			Date.now(),
+			services.services.linkThrottle,
 		);
 		console.log(
 			JSON.stringify({
@@ -99,6 +106,7 @@ export default {
 				deletedAuditEntries: result.deletedAuditEntries,
 				deletedDeliveryEvents: result.deletedDeliveryEvents,
 				deletedWebhookNonces: result.deletedWebhookNonces,
+			deletedLinkAttemptWindows: result.deletedLinkAttemptWindows,
 			}),
 		);
 		const report = await runDeliverabilityReport(
