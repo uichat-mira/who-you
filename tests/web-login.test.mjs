@@ -213,7 +213,8 @@ test("Browser errors render recovery pages without changing machine contracts", 
     assert.match(callbackBody, /登录没有完成/);
     assert.match(callbackBody, /data-scene="expired"/);
     assert.doesNotMatch(callbackBody, /untrusted-test-value/);
-    assert.match(bare.headers.get("set-cookie"), /Max-Age=0/);
+    // An unrelated callback must not erase a different pending login.
+    assert.equal(bare.headers.get("set-cookie"), null);
     for (const route of ["/api/unknown", "/mcp/unknown", "/.well-known/unknown", "/mira/unknown", "/brand/missing.webp"]) {
       const r = await mf.dispatchFetch(ORIGIN + route, { headers: html });
       assert.equal(r.status, 404);

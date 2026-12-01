@@ -44,6 +44,7 @@ export const MIGRATIONS = [
 	...migrationStatements("migrations/0013_owner_account.sql"),
 	...migrationStatements("migrations/0014_application_app_secret.sql"),
 	...migrationStatements("migrations/0015_imap_link_attempts.sql"),
+	...migrationStatements("migrations/0016_web_oauth_callbacks.sql"),
 ];
 
 export const BASE_BINDINGS = {
