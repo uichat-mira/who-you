@@ -19,9 +19,15 @@ repair this migration. If the table is absent or unreadable,
 `/mira/verify-registration` intentionally fails closed instead of falling back
 to the deployment bootstrap AppSecret.
 
+OPS-062 and the duplicate OAuth callback correction require
+\`migrations/0015_imap_link_attempts.sql\` and
+\`migrations/0016_web_oauth_callbacks.sql\` to be applied to the existing live D1
+before publication. These additive migrations are applied and verified separately.
+
 Before publication the workflow records the active version as a rollback point,
 checks storage, required secrets and Cron configuration, and builds the locked
-source. After publication it verifies binding/schedule parity, the active
+source. After publication it verifies binding/schedule parity (the sync-provider text
+binding must match the approved production configuration), the active
 version tag and public/unauthenticated HTTP smoke checks. These checks do not
 prove authenticated mailbox operations. If verification fails, inspect the
 deployment and restore the recorded previous version using the Cloudflare
