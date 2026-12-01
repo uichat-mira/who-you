@@ -5,7 +5,7 @@ import { webcrypto } from "node:crypto";
 import { URLSearchParams } from "node:url";
 import { Miniflare } from "miniflare";
 import { exportJWK, generateKeyPair } from "jose";
-import { MIGRATIONS } from "./workerd-harness.mjs";
+import { MIGRATIONS, migrationStatements } from "./workerd-harness.mjs";
 
 /**
  * Browser BFF mailbox listing (OPS-039). The production Worker is exercised
@@ -127,7 +127,8 @@ function createWorker({ storage = true, mailConfigured = true, gmailConfigured =
               } : {}),
             } : {}),
 		},
-		...(storage ? { d1Databases: ["DB"], r2Buckets: ["MAIL_BUCKET"] } : {}),
+		d1Databases: ["DB"],
+		...(storage ? { r2Buckets: ["MAIL_BUCKET"] } : {}),
 		outboundService: createOutbound(trace),
 	});
 }
@@ -417,6 +418,9 @@ test("no session, forged cookie and client-selected account are rejected", async
 test("a deployment without mail storage reports mailboxes unavailable, not empty", async () => {
 	const mf = createWorker({ storage: false });
 	try {
+		// Login coordination needs D1 even when mail storage (R2) is unavailable.
+		const db = await mf.getD1Database("DB");
+		await db.batch(migrationStatements("migrations/0016_web_oauth_callbacks.sql").map(sql => db.prepare(sql)));
 		const cookie = await login(mf, "code-e2e");
 		const response = await mf.dispatchFetch(ORIGIN + "/api/mailboxes", {
 			headers: { cookie },
@@ -561,6 +565,9 @@ test("the mailbox page explains an empty account without inventing mailboxes", a
 test("the mailbox page reports service failure instead of a fake empty list", async () => {
 	const mf = createWorker({ storage: false });
 	try {
+		// Login coordination needs D1 even when mail storage (R2) is unavailable.
+		const db = await mf.getD1Database("DB");
+		await db.batch(migrationStatements("migrations/0016_web_oauth_callbacks.sql").map(sql => db.prepare(sql)));
 		const response = await mf.dispatchFetch(ORIGIN + "/account/mailboxes", {
 			headers: { cookie: await login(mf, "code-e2e") },
 		});

@@ -1,4 +1,6 @@
+import { migrationStatements } from "./workerd-harness.mjs";
 import { test } from "node:test";
+import { setTimeout } from "node:timers/promises";
 import assert from "node:assert/strict";
 import { Buffer } from "node:buffer";
 import { URLSearchParams } from "node:url";
@@ -19,6 +21,8 @@ test("real workerd: V1 OAuth callback -> app session -> revalidated account", as
     expiresAt: new Date(Date.now() + 1800_000).toISOString() };
   const counters = { token: 0, session: 0, legacy: 0 };
   let revoked = false;
+  let rejectExchange = false;
+  let exchangeStatus = 400;
   const mf = new Miniflare({
     modules: true, scriptPath: "dist/worker.mjs",
     compatibilityDate: "2026-08-06", cf: false,
@@ -35,6 +39,9 @@ test("real workerd: V1 OAuth callback -> app session -> revalidated account", as
     outboundService: async (request) => {
       if (request.url === tokenUrl) {
         counters.token++;
+        // Give another invocation time to encounter the pending D1 claim.
+        await setTimeout(180);
+        if (rejectExchange) return Response.json({error:{code:"OAUTH_INVALID_GRANT"}},{status:exchangeStatus});
         const body = new URLSearchParams(await request.text());
         assert.equal(body.get("client_id"), ORIGIN + "/oauth-client");
         assert.equal(body.get("platform"), null);
@@ -52,6 +59,8 @@ test("real workerd: V1 OAuth callback -> app session -> revalidated account", as
     },
   });
   try {
+    const db = await mf.getD1Database("DB");
+    await db.batch(migrationStatements("migrations/0016_web_oauth_callbacks.sql").map(sql => db.prepare(sql)));
     const initial = await mf.dispatchFetch(
       ORIGIN + "/auth/start?returnTo=%2Faccount%2Fmailboxes",
       {redirect: "manual"},
@@ -60,13 +69,48 @@ test("real workerd: V1 OAuth callback -> app session -> revalidated account", as
     const redirect = new URL(initial.headers.get("location"));
     const state = redirect.searchParams.get("state");
     assert.ok(state);
-    const callback = await mf.dispatchFetch(ORIGIN + "/auth/callback?" +
-      new URLSearchParams({state, code: "test-one-time-code"}), {
-      redirect: "manual", headers: {cookie: cookies(initial)},
+    const callbackUrl = ORIGIN + "/auth/callback?" +
+      new URLSearchParams({state, code: "test-one-time-code"});
+    const callbackInit = {redirect: "manual", headers: {cookie: cookies(initial), accept: "text/html"}};
+    const [callback, duplicate] = await Promise.all([
+      mf.dispatchFetch(callbackUrl, callbackInit),
+      mf.dispatchFetch(callbackUrl, callbackInit),
+    ]);
+    for (const response of [callback, duplicate]) {
+      assert.equal(response.status, 303, await response.text());
+      assert.equal(response.headers.get("referrer-policy"), "no-referrer");
+      assert.equal(response.headers.get("location"), "/account/mailboxes");
+    }
+    const sessionCookie = res => res.headers.getSetCookie().find(v => v.startsWith("__Host-who_you_session=")).split(";")[0];
+    assert.equal(sessionCookie(callback), sessionCookie(duplicate));
+    assert.equal(counters.token, 1);
+    const repeated = await mf.dispatchFetch(callbackUrl, callbackInit);
+    assert.equal(repeated.status, 303);
+    assert.equal(sessionCookie(repeated), sessionCookie(callback));
+    const browserRepeat = await mf.dispatchFetch(callbackUrl, {
+      redirect: "manual", headers: {cookie: sessionCookie(callback), accept: "text/html"},
     });
-    assert.equal(callback.status, 303, await callback.text());
-    assert.equal(callback.headers.get("referrer-policy"), "no-referrer");
-    assert.equal(callback.headers.get("location"), "/account/mailboxes");
+    assert.equal(browserRepeat.status, 303);
+    assert.equal(browserRepeat.headers.get("location"), "/account");
+    assert.equal(browserRepeat.headers.get("set-cookie"), null);
+    const mismatched = await mf.dispatchFetch(callbackUrl.replace("test-one-time-code","different-code"), {
+      redirect: "manual", headers: {cookie: sessionCookie(callback), accept: "text/html"},
+    });
+    assert.equal(mismatched.status, 200);
+    assert.match(await mismatched.text(), /登录没有完成/);
+    assert.equal(mismatched.headers.get("set-cookie"), null);
+    assert.equal(counters.token, 1);
+    const conflicting = await mf.dispatchFetch(callbackUrl.replace("test-one-time-code","different-code"), callbackInit);
+    assert.equal(conflicting.status, 200);
+    assert.match(await conflicting.text(), /登录没有完成/);
+    assert.equal(conflicting.headers.get("set-cookie"), null);
+    assert.equal(counters.token, 1);
+    const row = await db.prepare("SELECT transaction_key, status, result FROM web_oauth_callbacks").first();
+    assert.match(row.transaction_key,/^[0-9a-f]{64}$/);
+    assert.equal(row.status,200);
+    assert.ok(!row.result.includes(token));
+    assert.ok(!row.result.includes(state));
+    assert.ok(!row.result.includes("test-one-time-code"));
     const page = await mf.dispatchFetch(ORIGIN + "/account", {
       redirect: "manual", headers: {cookie: cookies(callback)},
     });
@@ -103,7 +147,29 @@ test("real workerd: V1 OAuth callback -> app session -> revalidated account", as
     assert.ok(counters.token >= 1);
     assert.ok(counters.session >= 1);
     assert.equal(counters.legacy, 0);
+    // A genuinely rejected exchange is not disguised by an unrelated existing session.
+    for (const status of [400, 503]) {
+      rejectExchange = true;
+      exchangeStatus = status;
+      const failedStart = await mf.dispatchFetch(ORIGIN + "/auth/start", {redirect:"manual"});
+      const failedState = new URL(failedStart.headers.get("location")).searchParams.get("state");
+      const failedUrl = ORIGIN + "/auth/callback?" + new URLSearchParams({state:failedState,code:"failed-test-code"});
+      const failedInit = {redirect:"manual",headers:{cookie:cookies(failedStart)+"; "+sessionCookie(callback),accept:"text/html"}};
+      const before = counters.token;
+      const responses = await Promise.all([mf.dispatchFetch(failedUrl,failedInit),mf.dispatchFetch(failedUrl,failedInit)]);
+      assert.equal(counters.token,before+1);
+      for (const response of responses) {
+        assert.equal(response.status,status===400?401:502);
+        assert.ok(!response.headers.getSetCookie().some(v=>v.startsWith("__Host-who_you_session=")));
+        assert.match(await response.text(),status===400?/登录没有完成/:/暂时无法完成登录/);
+      }
+    }
+    rejectExchange = false;
     revoked = true;
+    const revokedRepeat = await mf.dispatchFetch(callbackUrl, callbackInit);
+    assert.equal(revokedRepeat.status, 502);
+    assert.ok(!revokedRepeat.headers.getSetCookie().some(v=>v.startsWith("__Host-who_you_session=")));
+
     const denied = await mf.dispatchFetch(ORIGIN + "/api/whoami", { headers: {cookie: cookies(callback)} });
     assert.equal(denied.status, 502);
     assert.doesNotMatch(await denied.text(), /account-e2e/);

@@ -21,6 +21,7 @@ import {
 } from "./microsoft-oauth";
 import { createGoogleOAuthClient, type GmailOAuthClient } from "./oauth-client";
 import { OAuthStateRepository } from "./oauth-state";
+import { LinkThrottleRepository } from "./link-throttle";
 import { RemoteTargetRepository } from "./remote-targets";
 import { JobRepository } from "./job-store";
 import { resolveRetention, type RetentionEnv, type RetentionPolicy } from "./retention";
@@ -122,6 +123,8 @@ export type MailServices = {
 	transport: MailTransport;
 	/** IMAP/SMTP endpoint rows for `imap_smtp` identities (S7e). */
 	remoteTargets: RemoteTargetRepository;
+	/** Fixed-window counters that bound IMAP/SMTP link attempts (OPS-062). */
+	linkThrottle: LinkThrottleRepository;
 	/** Mail job contract storage (S8b). */
 	jobs: JobRepository;
 };
@@ -188,6 +191,7 @@ export function createMailServices(
 			microsoftRedirectUri: microsoftConfig?.redirectUri ?? null,
 			transport: options.transport ?? createSocketTransport(),
 			remoteTargets: new RemoteTargetRepository(env.DB),
+			linkThrottle: new LinkThrottleRepository(env.DB),
 			jobs: new JobRepository(env.DB),
 		},
 	};
