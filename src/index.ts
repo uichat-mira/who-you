@@ -92,6 +92,7 @@ export default {
 			services.services.repository,
 			services.services.retention,
 			Date.now(),
+			services.services.linkThrottle,
 		);
 		console.log(
 			JSON.stringify({
@@ -99,6 +100,7 @@ export default {
 				deletedAuditEntries: result.deletedAuditEntries,
 				deletedDeliveryEvents: result.deletedDeliveryEvents,
 				deletedWebhookNonces: result.deletedWebhookNonces,
+			deletedLinkAttemptWindows: result.deletedLinkAttemptWindows,
 			}),
 		);
 		const report = await runDeliverabilityReport(

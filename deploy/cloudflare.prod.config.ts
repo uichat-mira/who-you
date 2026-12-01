@@ -26,7 +26,11 @@ export default defineConfig({
 
       MAIL_CREDENTIAL_KEK: bindings.secret(),
       MAIL_CREDENTIAL_KEK_VERSION: bindings.text("1"),
-      MAIL_SCHEDULE_SYNC_PROVIDERS: bindings.text("gmail"),
+      // OPS-062: IMAP/SMTP identities were verified end to end against a real QQ
+      // account from the Worker egress, so the five-minute sweep may now touch
+      // them. It still only polls mailboxes a user explicitly linked; an empty
+      // flag or a deployment with no such identity performs no provider request.
+      MAIL_SCHEDULE_SYNC_PROVIDERS: bindings.text("gmail,imap_smtp"),
     },
     triggers: [
       triggers.scheduled({ schedule: "17 3 * * *" }),

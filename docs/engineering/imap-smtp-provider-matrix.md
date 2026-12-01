@@ -78,11 +78,55 @@ Gmail 的 465/587 在本次本地出口**全部超时**，而 163/126 的 465 �
 
 ## 5. 未覆盖项
 
-- **登录标识形态**（完整地址 vs 本地部分）只有在 `--phase auth` 有真实凭据时才能确认。189 的本地部分假设来自官方文档，尚未实证。
-- **`ID` 是否为 `SELECT` 的前置条件**同上，需要真实账号。
+- **登录标识形态**（完整地址 vs 本地部分）已由 OPS-062 用 QQ 真实账号实证为「完整地址」；163/126/139/189 仍未逐家实证。
+- **`ID` 是否为 `SELECT` 的前置条件**：QQ 不需要；网易系仍待真实账号。
 - **中文编码**（`gb2312` / `gbk` / `gb18030`）与附件名已在 OPS-061 处理，见下节。
 - **限流与配额**：国内服务商对高频拉取有阈值，归 OPS-062 真实接入验收。
 - **真实收信/发信**：本卡明确不做，需独立授权。
+
+## 5.2 绑定限流（OPS-062）
+
+`CREDENTIAL-SECURITY-CONTRACT §5.4` 要求绑定提交不能成为无限次的密码预言机。此前 `linkImapIdentity` 每次都会直接打开 socket，等于没有任何上限；OPS-062 补上固定窗口计数：
+
+| 维度 | 上限 | 说明 |
+| --- | --- | --- |
+| 每账号 | 10 次 / 小时 | 换目标也不放宽 |
+| 每目标主机（全账号） | 10 次 / 小时 | 换账号不能绕过 |
+| 窗口 | 1 小时固定窗 | 到期即归零，不需要额外重置 |
+
+- 计数键：`account:<accountId>`、`target-global:<host>`；IMAP 与 SMTP 主机分别计数，同一主机出现两次只算一个。
+- 主机名统一小写；主机只作为行键，**不写日志、不进错误、不回显**。
+- 超限返回固定码 `link_rate_limited`（MCP）与 `imap_link_rate_limited`（Web），且**不打开任何 socket**。
+- 计数表 `imap_link_attempts` 只存 `scope / window_started_at / attempts`，由每日 retention 清理过期窗口。
+
+## 5.3 真实出口与真实账号（OPS-062）
+
+证据于 2026-12-01 采集。报告文件不含账号、密码或认证码，只保留结构字段。
+
+**本地出口（`--phase auth`，QQ 真实账号）**
+
+| 检查 | 结果 |
+| --- | --- |
+| IMAP `imap.qq.com:993` | TLSv1.3、证书通过、`LOGIN` OK、`SELECT INBOX` OK（无需先发 `ID`） |
+| SMTP `smtp.qq.com:465` | TLSv1.3、`EHLO` 广播 `AUTH LOGIN PLAIN XOAUTH XOAUTH2`、`AUTH PLAIN` 返回 235 |
+| 登录形态 | `full_address`（与 `identityMatchesAddress` 的地址形态假设一致） |
+
+**Worker 出口（workerd 24，真实 `cloudflare:sockets`）**
+
+用生产 `createSocketTransport()` + `openImapSession()` / `verifySmtpLogin()` 在 workerd 内直连真实服务器，不使用 fake transport：
+
+| 路径 | 结果 |
+| --- | --- |
+| IMAP `imap.qq.com:993` | 200，`uidValidity=1794476953`、`uidNext=6679`，耗时 493 ms |
+| SMTP `smtp.qq.com:465` | 200，`AUTH` 通过，耗时 334 ms |
+
+两项同时证明：Worker 出口到 QQ 的 993/465 可达；600 ms 内完成 IMAP 登录 + `SELECT` 与 SMTP 登录，远低于 `CONNECT_TIMEOUT_MS=10s` / `IO_TIMEOUT_MS=30s`。
+
+**TLS 主机名校验的真实行为**（容易被误读，单独记录）：
+
+- `startTls()` **不带** `expectedServerHostname` 时也会连接成功——主机名校验不是平台自动完成的；
+- 带**错误**的 `expectedServerHostname` 时握手不报错，但读取立即得到空字节，表现为「连接成功却收不到 greeting」；
+- 因此 `socket-transport` 必须显式传入主机名，这一行为已由现有实现保证，且不能改成「连接成功即认为安全」。
 
 ## 5.1 中文编码（OPS-061）
 

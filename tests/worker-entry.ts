@@ -869,6 +869,7 @@ export default {
 					syncStates: services.syncStates,
 					limits: services.limits,
 					remoteTargets: services.remoteTargets,
+					throttle: input.throttle === false ? null : services.linkThrottle,
 					transport,
 					now: Date.now(),
 				},

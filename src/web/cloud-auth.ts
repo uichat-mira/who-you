@@ -970,6 +970,7 @@ async function linkWebImap(
       syncStates: services.syncStates,
       limits: services.limits,
       remoteTargets: services.remoteTargets,
+      throttle: services.linkThrottle,
       transport: services.transport,
       now: Date.now(),
     },
@@ -1053,7 +1054,7 @@ type MailboxNotice = GmailCallbackNotice
   | "imap_provider_identity_mismatch" | "imap_provider_auth_failed"
   | "imap_provider_unreachable" | "imap_provider_tls_required"
   | "imap_credential_vault_unavailable" | "imap_address_already_linked"
-  | "imap_link_failed";
+  | "imap_link_rate_limited" | "imap_link_failed";
 const MAILBOX_NOTICE_MESSAGES: Record<MailboxNotice, { tone: "ok" | "error"; text: string }> = {
   gmail_connected: { tone: "ok", text: "Gmail 已连接。邮箱地址来自 Google 授权结果。" },
   gmail_relinked: { tone: "ok", text: "Gmail 授权已更新。" },
@@ -1079,6 +1080,7 @@ const MAILBOX_NOTICE_MESSAGES: Record<MailboxNotice, { tone: "ok" | "error"; tex
   imap_provider_tls_required: { tone: "error", text: "服务商没有提供 STARTTLS；出于安全原因不会以明文发送凭据。" },
   imap_credential_vault_unavailable: { tone: "error", text: "当前运行环境没有配置凭据加密密钥。" },
   imap_address_already_linked: { tone: "error", text: "该地址已被其他身份占用，或已存在非 IMAP/SMTP 的同名邮箱。" },
+  imap_link_rate_limited: { tone: "error", text: "该账号或该服务器的连接尝试过于频繁，请稍后再试。" },
   imap_link_failed: { tone: "error", text: "连接没有完成；没有保存任何配置。" },
 };
 function mailboxNotice(value: string | null): MailboxNotice | null {
