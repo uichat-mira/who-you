@@ -33,6 +33,60 @@ const linkRequest = (overrides = {}) => ({
 	...overrides,
 });
 
+test("OPS-062: repeated link attempts against the same host hit a fixed rate limit", async () => {
+	await withWorker({ MAIL_CREDENTIAL_KEK: FIXTURE_KEK }, async ({ mf, db }) => {
+		await seedMailbox(db, {
+			id: "mbx_a",
+			accountId: "account-a",
+			address: "alpha@tomlab.cn",
+			localPart: "alpha",
+		});
+
+		// Each attempt is a *rejected* login, which is exactly the password-oracle
+		// pattern the contract bounds: the count must climb to the ceiling and then
+		// stop opening sockets at all.
+		const attempts = [];
+		for (let index = 0; index < 12; index += 1) {
+			const response = await post(mf, "/__imap/link", linkRequest({ imapScript: "imap_auth_fail" }));
+			attempts.push(await response.json());
+		}
+
+		const rejected = attempts.slice(0, 10);
+		for (const body of rejected) {
+			assert.equal(body.ok, false);
+			assert.equal(body.code, "provider_auth_failed");
+		}
+		// The eleventh and twelfth never reach the provider.
+		assert.equal(attempts[10].code, "link_rate_limited");
+		assert.equal(attempts[11].code, "link_rate_limited");
+		assert.equal(attempts[11].connectCalls, 0);
+
+		const counters = await db
+			.prepare("SELECT scope, attempts FROM imap_link_attempts ORDER BY scope")
+			.all();
+		assert.deepEqual(
+			counters.results.map((row) => [row.scope, row.attempts]),
+			[
+				["account:account-a", 10],
+				["target-global:imap.example.com", 10],
+				["target-global:smtp.example.com", 10],
+			],
+		);
+		// Nothing was persisted for any attempt.
+		assert.equal(
+			await db
+				.prepare("SELECT COUNT(*) AS total FROM mailbox_remote_targets")
+				.first()
+				.then((row) => row.total),
+			0,
+		);
+
+		// Rate limiting must not leak the host into an error or a log line.
+		const serialized = JSON.stringify(attempts);
+		assert.equal(serialized.includes("example.com"), false);
+	});
+});
+
 test("S7e: IMAP/SMTP link, sync, send and unlink keep secrets and hosts private", async () => {
 	await withWorker({ MAIL_CREDENTIAL_KEK: FIXTURE_KEK }, async ({ mf, db }) => {
 		await seedMailbox(db, {

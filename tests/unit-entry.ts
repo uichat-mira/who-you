@@ -142,6 +142,15 @@ export {
 } from "../src/mail/remote-target";
 export { identityMatchesAddress } from "../src/mail/identity-match";
 export {
+	LINK_LIMIT_PER_ACCOUNT_HOUR,
+	LINK_LIMIT_PER_TARGET_GLOBAL_HOUR,
+	LINK_WINDOW_MS,
+	LinkThrottleRepository,
+	advanceCounters,
+	isLinkAllowed,
+	linkScopes,
+} from "../src/mail/link-throttle";
+export {
 	CUSTOM_PRESET_ENTRY,
 	IMAP_PRESETS,
 	listImapPresets,

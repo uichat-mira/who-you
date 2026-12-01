@@ -3,6 +3,12 @@ import { openImapSession } from "./imap-client";
 import { ImapError } from "./imap-client";
 import { IMAP_BACKFILL_WINDOW_MS } from "./imap-sync";
 import { identityMatchesAddress } from "./identity-match";
+import {
+	advanceCounters,
+	isLinkAllowed,
+	linkScopes,
+	type LinkThrottleRepository,
+} from "./link-throttle";
 import { SmtpError, verifySmtpLogin } from "./smtp-client";
 import type { MailLimits } from "./limits";
 import { validateRemoteTarget, type RemoteTarget } from "./remote-target";
@@ -13,7 +19,7 @@ import type { SyncStateRepository } from "./sync-state";
 import type { MailRepository } from "./store";
 
 /**
- * Link lifecycle for a user-supplied IMAP/SMTP identity (S7e).
+ * Link lifecycle for a user-supplied IMAP/SMTP identity (S7e, OPS-062).
  *
  * Unlike OAuth, the address is user input, so the strongest available proof of
  * ownership is a successful login with the same account that will send. Both
@@ -22,6 +28,13 @@ import type { MailRepository } from "./store";
  * time instead of at the first real send. The host is validated before any
  * socket is opened, the login must identify the same mailbox (anti-relay), and
  * every failure is a fixed code that reveals nothing about the target.
+ *
+ * Because a submission necessarily tells the provider whether a password is
+ * correct, the contract (CREDENTIAL-SECURITY-CONTRACT §5.4) also requires a
+ * bounded attempt rate. Every attempt that reaches the network is counted
+ * against the account, the target and the target globally, so the MCP tool and
+ * the Web form — which share this function — cannot be combined into an
+ * unbounded password oracle.
  */
 
 export type ImapLinkFailureCode =
@@ -33,6 +46,7 @@ export type ImapLinkFailureCode =
 	| "provider_tls_required"
 	| "credential_vault_unavailable"
 	| "address_already_linked"
+	| "link_rate_limited"
 	| "link_failed";
 
 export type LinkImapIdentityResult =
@@ -46,6 +60,8 @@ export type LinkImapIdentityDependencies = {
 	syncStates: SyncStateRepository;
 	limits: MailLimits;
 	remoteTargets: RemoteTargetRepository;
+	/** `null` disables link throttling, which only tests may do. */
+	throttle: LinkThrottleRepository | null;
 	transport: MailTransport | null;
 	now: number;
 };
@@ -173,6 +189,23 @@ export async function linkImapIdentity(
 	}
 	if (existing && (existing.kind !== "third_party" || existing.provider !== "imap_smtp")) {
 		return { ok: false, code: "address_already_linked" };
+	}
+
+	// Rate limit before touching the network. Read, decide and record are
+	// separate statements because D1 has no interactive transaction here; a
+	// concurrent pair can at worst let one extra attempt through, which is
+	// strictly better than an unbounded oracle.
+	const scopes = linkScopes({
+		accountId: input.accountId,
+		imapHost: imap.target.host,
+		smtpHost: smtp.target.host,
+	});
+	if (deps.throttle) {
+		const counters = await deps.throttle.read(scopes);
+		if (!isLinkAllowed(counters, scopes, deps.now)) {
+			return { ok: false, code: "link_rate_limited" };
+		}
+		await deps.throttle.write(advanceCounters(counters, scopes, deps.now));
 	}
 
 	try {
